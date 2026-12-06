@@ -239,7 +239,7 @@ The `xx` prefix indicates it is an experimental feature. Both camelCase (`sap-ui
 
 When `sap-keep-alive` is active and the user navigates back to the app, **no `onInit()` fires** (the view was never destroyed and recreated). The state from the previous session is fully preserved: model data, scroll positions, controller instance variables, and registered guards.
 
-The FLP destroys the persisted Component when navigating to the **home page** or any other launchpad page that is not a cross-app navigation target.
+With `sap-keep-alive=restricted`, the FLP destroys the persisted Component when navigating to the **home page** or any other launchpad page that is not a cross-app navigation target (whereas `sap-keep-alive=true` keeps it alive).
 
 ## Implications for Guard Registration
 
