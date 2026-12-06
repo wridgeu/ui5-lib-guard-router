@@ -1,4 +1,5 @@
 import type JSONModel from "sap/ui/model/json/JSONModel";
+import type { GuardRouter } from "ui5/guard/router/types";
 import BaseController from "./BaseController";
 
 /**
@@ -15,7 +16,9 @@ export default class EmployeesController extends BaseController {
 	}
 
 	override onExit(): void {
-		this.getRouter().getRoute("employees")?.detachPatternMatched(this._showMeta, this);
+		(this.getRouter() as GuardRouter | undefined)
+			?.getRoute("employees")
+			?.detachPatternMatched(this._showMeta, this);
 	}
 
 	private _showMeta(): void {

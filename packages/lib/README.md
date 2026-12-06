@@ -403,12 +403,12 @@ Leave guards cannot redirect. Redirect from an enter guard of the target route.
 
 ### Lifecycle
 
-| Method             | Behavior                                                                                                                                                                                                         |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize()`     | Starts the router and parses the current hash through the guards, as the native router does                                                                                                                      |
-| `initialize(true)` | Starts the router without parsing the hash. After `stop()`, it resumes the route that was current, so its leave guards keep working                                                                              |
-| `stop()`           | Cancels a pending navigation (settles as `Cancelled`, aborts the `AbortSignal`) and resets the current route, hash and last settlement; guards are kept                                                          |
-| `destroy()`        | Clears all guards, cancels a pending navigation without firing `navigationSettled`, then calls `super.destroy()`. Later `initialize()` and `navTo()` calls only log a warning. A second `destroy()` does nothing |
+| Method             | Behavior                                                                                                                                                                                                                    |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize()`     | Starts the router and parses the current hash through the guards, as the native router does                                                                                                                                 |
+| `initialize(true)` | Starts the router without parsing the hash. After `stop()`, it resumes the route that was current, so its leave guards keep working                                                                                         |
+| `stop()`           | Cancels a pending navigation (settles as `Cancelled`, aborts the `AbortSignal`) and resets the current route, hash and last settlement; guards are kept                                                                     |
+| `destroy()`        | Clears all guards, cancels a pending navigation without firing `navigationSettled`, then calls `super.destroy()`. Later `initialize()` and `navTo()` calls only log a warning; `stop()` and a second `destroy()` do nothing |
 
 Before `initialize()`, while `guardLoading: "block"` modules load, and after `stop()`, the router does not listen to hash changes. `navTo()` then behaves like the native router: it only sets the hash, or does nothing on a stopped router. No guard runs and nothing settles; the guards run when the router starts and parses the hash.
 
@@ -979,7 +979,9 @@ export default class EditController extends Controller {
 
 	override onExit(): void {
 		if (this._leaveGuard) {
-			(UIComponent.getRouterFor(this) as GuardRouter).removeLeaveGuard("edit", this._leaveGuard);
+			// getRouterFor() is undefined during root-view onExit() and async child-view onExit(),
+			// because UIComponent.destroy() destroys and deletes the router first (clearing all guards).
+			(UIComponent.getRouterFor(this) as GuardRouter | undefined)?.removeLeaveGuard("edit", this._leaveGuard);
 		}
 	}
 }

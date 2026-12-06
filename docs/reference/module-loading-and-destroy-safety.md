@@ -73,7 +73,7 @@ UI5's router stays stopped after `stop()` until `initialize()` is called again, 
 
 ## Lazy mode and destroy safety
 
-In lazy mode (`guardLoading: "lazy"`, the default), `initialize()` calls `super.initialize()` synchronously, so there is no load to race with `destroy()`. `initialize()`, `navTo()`, `parse()` and `destroy()` read `_destroyed` in every mode: `initialize()` and `navTo()` warn and return `this`, `parse()` hands a hash change that reaches a destroyed router to the base router, and `destroy()` returns early on a second call.
+In lazy mode (`guardLoading: "lazy"`, the default), `initialize()` calls `super.initialize()` synchronously, so there is no load to race with `destroy()`. `initialize()`, `navTo()`, `parse()`, `stop()` and `destroy()` read `_destroyed` in every mode: `initialize()` and `navTo()` warn and return `this`, `parse()` hands a hash change that reaches a destroyed router to the base router, and `stop()` and a second `destroy()` return early.
 
 A navigation in progress when `destroy()` is called ends the same way in all modes:
 
@@ -83,11 +83,11 @@ A navigation in progress when `destroy()` is called ends the same way in all mod
 
 ## Summary
 
-| Concern              | UI5 TargetCache                              | Guard Router                                                                                                 |
-| -------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Sentinel field       | `_oCache` (nulled to `undefined`)            | `_destroyed` (set to `true`)                                                                                 |
-| Check location       | `afterLoaded` callback                       | `.then()` in `initialize()` (block mode); `initialize()`, `navTo()`, `parse()` and `destroy()` in every mode |
-| Cleanup on arrival   | `.then(destroyObject)` on cached promises    | Not needed (guards are stateless functions)                                                                  |
-| Set order in destroy | After iterating cache, before `bIsDestroyed` | Before any cleanup (clearing guards etc.)                                                                    |
+| Concern              | UI5 TargetCache                              | Guard Router                                                                                                           |
+| -------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Sentinel field       | `_oCache` (nulled to `undefined`)            | `_destroyed` (set to `true`)                                                                                           |
+| Check location       | `afterLoaded` callback                       | `.then()` in `initialize()` (block mode); `initialize()`, `navTo()`, `parse()`, `stop()` and `destroy()` in every mode |
+| Cleanup on arrival   | `.then(destroyObject)` on cached promises    | Not needed (guards are stateless functions)                                                                            |
+| Set order in destroy | After iterating cache, before `bIsDestroyed` | Before any cleanup (clearing guards etc.)                                                                              |
 
 [targetcache-src]: https://github.com/UI5/openui5/blob/1.144.0/src/sap.ui.core/src/sap/ui/core/routing/TargetCache.js
