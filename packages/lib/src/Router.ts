@@ -475,6 +475,8 @@ export default class Router extends MobileRouter implements GuardRouter {
 	 * while a parent router collects the hashes of a navigation shows no hash at all.
 	 */
 	private _onHashReported(event: HashChangerBase$HashChangedEvent): void {
+		// UI5 snapshots listeners before firing hashChanged: an earlier listener may have stopped or destroyed this router.
+		if (this._destroyed || !this.isInitialized()) return;
 		const newHash = readEventHash(event);
 		const shown: string | undefined = this.getHashChanger().getHash();
 		this._reportedHash = newHash;
@@ -490,6 +492,8 @@ export default class Router extends MobileRouter implements GuardRouter {
 	 * the URL back does so now (see {@link _undoHashChange}).
 	 */
 	private _onRootHashChanged(event: HashChangerBase$HashChangedEvent): void {
+		// UI5 snapshots listeners before firing hashChanged: do not re-attach if an earlier listener stopped or destroyed this router.
+		if (this._destroyed || this._rootHashChanger === null) return;
 		const newHash = readEventHash(event);
 		// Only the first hash change that the page reports has no previous hash.
 		const oldHash = event.getParameter("oldHash") ?? "";
@@ -1288,7 +1292,8 @@ export default class Router extends MobileRouter implements GuardRouter {
 	 * Resets `_currentRoute` and `_currentHash` so that a subsequent
 	 * `initialize()` re-parses the current hash and fires `routeMatched`,
 	 * matching the native `sap.m.routing.Router` behavior. The route is
-	 * kept for `initialize(true)`, which resumes it instead.
+	 * kept for `initialize(true)`, which resumes it instead. On a destroyed
+	 * router it does nothing.
 	 *
 	 * @override sap.ui.core.routing.Router#stop
 	 * @since 1.0.1

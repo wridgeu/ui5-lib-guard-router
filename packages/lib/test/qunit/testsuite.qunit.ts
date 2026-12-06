@@ -28,7 +28,7 @@ const tests: Record<string, TestPage> = {
 	},
 	"router/lifecycle": {
 		title: "Router: lifecycle and options",
-		files: ["Lifecycle", "Options"],
+		files: ["Lifecycle", "DestroyTeardown", "Options"],
 	},
 	"router/navigation": {
 		title: "Router: hash changes, navTo preflight, redirects",

@@ -17,7 +17,6 @@ import {
 	waitForRoute,
 	routerHooks,
 	captureErrorsAsync,
-	captureUnhandledRejections,
 	recordHashChanges,
 } from "../../testHelpers";
 import { isPlainObject } from "ui5/guard/router/GuardConfig";
@@ -184,23 +183,6 @@ QUnit.test(
 		assert.ok(resolved, "waiting component target resolves instead of hanging forever");
 	},
 );
-
-QUnit.test("stop() on a destroyed router does nothing", async function (assert: Assert) {
-	router.initialize();
-	await waitForRoute(router, "home");
-	router.navTo("protected");
-	await waitForRoute(router, "protected");
-	router.destroy();
-
-	const warnings = captureWarnings(() => {
-		assert.strictEqual(router.stop(), router, "returns the router without throwing");
-	});
-
-	assert.deepEqual(warnings, [], "logs no warning");
-	const settled = await router.navigationSettled();
-	assert.strictEqual(settled.route, "protected", "preserves the last committed route after destroy()");
-	assert.strictEqual(settled.hash, "protected", "preserves the last committed hash after destroy()");
-});
 
 QUnit.test("destroy() clears route metadata", function (assert: Assert) {
 	router.setRouteMeta("", { root: true });
@@ -600,50 +582,6 @@ QUnit.test(
 		assert.deepEqual(recorder.hashes, [], "and does not change the hash");
 	},
 );
-
-for (const outcome of ["block", "allow", "reject"] as const) {
-	QUnit.test(
-		`destroy() while an async parse() guard is pending aborts it and ignores late ${outcome}`,
-		async function (assert: Assert) {
-			const pending = Promise.withResolvers<boolean>();
-			let capturedSignal: AbortSignal | undefined;
-			router.addRouteGuard("protected", (context) => {
-				capturedSignal = context.signal;
-				return pending.promise;
-			});
-			router.initialize();
-			await waitForRoute(router, "home");
-
-			HashChanger.getInstance().setHash("protected");
-			assert.ok(capturedSignal && !capturedSignal.aborted, "guard signal is active before destroy()");
-
-			const settledPromise = router.navigationSettled();
-			router.destroy();
-
-			assert.ok(capturedSignal!.aborted, "destroy() aborts the in-flight guard signal");
-			assert.strictEqual(
-				(await settledPromise).status,
-				NavigationOutcome.Cancelled,
-				"pending parse() navigation settles as Cancelled",
-			);
-
-			const recorder = recordHashChanges();
-			let errors: unknown[] = [];
-			const unhandled = await captureUnhandledRejections(async () => {
-				errors = await captureErrorsAsync(async () => {
-					if (outcome === "reject") pending.reject(new Error("Late guard failure"));
-					else pending.resolve(outcome === "allow");
-					await flushPromises();
-				});
-			});
-			recorder.stop();
-
-			assert.deepEqual(errors, [], "late settlement logs no error");
-			assert.deepEqual(unhandled, [], "late settlement produces no unhandled rejection");
-			assert.deepEqual(recorder.hashes, [], "late settlement does not restore or change the hash");
-		},
-	);
-}
 
 QUnit.module("Router - navigationSettled after destroy", standardHooks);
 

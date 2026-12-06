@@ -669,6 +669,7 @@ QUnit.test(
 			// Late resolution of the aborted guard must not interfere with a recreated component.
 			pendingGuard.resolve(true);
 			await flushPromises();
+			hashChanger.setHash("");
 
 			// Recreate with the exact same deterministic component ID (as FLP does on app reopen).
 			second = await createManifest();
@@ -706,6 +707,7 @@ QUnit.test(
 
 		let unguardedRoot: View | undefined;
 		let unguardedOnExit: (() => void) | undefined;
+		let unexpectedDuplicate: Component | undefined;
 		let guardedFirst: Component | undefined;
 		let guardedSecond: Component | undefined;
 		try {
@@ -714,7 +716,7 @@ QUnit.test(
 			unguardedRoot = loadedRoot;
 			const unguardedRouter = getComponentRouter(unguarded);
 			unguardedRouter.addLeaveGuard("home", leaveGuard);
-			await waitForRoute(unguardedRouter, "home");
+			assert.strictEqual((await unguardedRouter.navigationSettled()).route, "home", "unguarded starts on home");
 
 			// Controller.onExit() runs on View.beforeExit. UIComponent.destroy() already deleted _oRouter.
 			let routerInUnguardedExit: unknown = "not-called";
@@ -738,7 +740,7 @@ QUnit.test(
 
 			let duplicateError: unknown;
 			try {
-				await createNested(unguardedId);
+				unexpectedDuplicate = await createNested(unguardedId);
 			} catch (error) {
 				duplicateError = error;
 			}
@@ -754,7 +756,7 @@ QUnit.test(
 			if (!(guardedRoot instanceof View)) throw new Error("Expected root View");
 			const guardedRouter = getComponentRouter(guardedFirst);
 			guardedRouter.addLeaveGuard("home", leaveGuard);
-			await waitForRoute(guardedRouter, "home");
+			assert.strictEqual((await guardedRouter.navigationSettled()).route, "home", "guarded starts on home");
 
 			let routerInGuardedExit: unknown = "not-called";
 			guardedRoot.attachBeforeExit(() => {
@@ -773,12 +775,17 @@ QUnit.test(
 			);
 
 			guardedSecond = await createNested(guardedId);
-			await waitForRoute(getComponentRouter(guardedSecond), "home");
+			assert.strictEqual(
+				(await getComponentRouter(guardedSecond).navigationSettled()).route,
+				"home",
+				"recreated on home",
+			);
 			assert.strictEqual(guardedSecond.getId(), guardedId, "recreating the component with the same ID succeeds");
 		} finally {
 			if (unguardedRoot && unguardedOnExit) unguardedRoot.detachBeforeExit(unguardedOnExit);
 			if (unguardedRoot && !unguardedRoot.isDestroyed()) unguardedRoot.destroy();
 			if (!unguarded.isDestroyed()) unguarded.destroy();
+			if (unexpectedDuplicate && !unexpectedDuplicate.isDestroyed()) unexpectedDuplicate.destroy();
 			if (guardedFirst && !guardedFirst.isDestroyed()) guardedFirst.destroy();
 			if (guardedSecond && !guardedSecond.isDestroyed()) guardedSecond.destroy();
 			hashChanger.setHash("");
