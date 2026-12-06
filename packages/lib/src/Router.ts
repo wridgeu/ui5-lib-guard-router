@@ -1294,6 +1294,7 @@ export default class Router extends MobileRouter implements GuardRouter {
 	 * @since 1.0.1
 	 */
 	override stop(): this {
+		if (this._destroyed) return this;
 		if (this._blockLoad) this._blockLoad.start = false;
 		// Cancel first so in-flight navigationSettled() resolvers receive the
 		// Cancelled result before _lastSettlement is cleared below.
@@ -1316,7 +1317,7 @@ export default class Router extends MobileRouter implements GuardRouter {
 
 	/** Detach what {@link _start} has attached. */
 	private _detachHashListeners(): void {
-		this.getHashChanger().detachEvent("hashChanged", this._onHashReported, this);
+		this.getHashChanger()?.detachEvent("hashChanged", this._onHashReported, this);
 		// UI5 moves the listener along when the global hash changer is replaced.
 		HashChanger.getInstance().detachEvent("hashChanged", this._onRootHashChanged, this);
 		this._rootHashChanger = null;

@@ -1,5 +1,5 @@
 import type JSONModel from "sap/ui/model/json/JSONModel";
-import type { LeaveGuardFn } from "ui5/guard/router/types";
+import type { GuardRouter, LeaveGuardFn } from "ui5/guard/router/types";
 import BaseController from "./BaseController";
 import { createHomeLeaveLogger } from "../guards";
 import { runHashSequence, setHash } from "../routing/hashNavigation";
@@ -105,8 +105,11 @@ export default class HomeController extends BaseController {
 	 */
 	override onExit(): void {
 		if (this._leaveGuard) {
-			const router = this.getRouter();
-			router.removeLeaveGuard("home", this._leaveGuard);
+			// UIComponent.destroy() deletes the router before destroying root views and still-loading
+			// async child views, so getRouterFor() can be undefined during teardown (the router's own
+			// destroy() already clears all guards).
+			const router = this.getRouter() as GuardRouter | undefined;
+			router?.removeLeaveGuard("home", this._leaveGuard);
 			this._leaveGuard = null;
 		}
 	}

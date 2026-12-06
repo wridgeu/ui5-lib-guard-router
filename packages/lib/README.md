@@ -979,7 +979,9 @@ export default class EditController extends Controller {
 
 	override onExit(): void {
 		if (this._leaveGuard) {
-			(UIComponent.getRouterFor(this) as GuardRouter).removeLeaveGuard("edit", this._leaveGuard);
+			// getRouterFor() is undefined during root-view onExit() and async child-view onExit(),
+			// because UIComponent.destroy() destroys and deletes the router first (clearing all guards).
+			(UIComponent.getRouterFor(this) as GuardRouter | undefined)?.removeLeaveGuard("edit", this._leaveGuard);
 		}
 	}
 }

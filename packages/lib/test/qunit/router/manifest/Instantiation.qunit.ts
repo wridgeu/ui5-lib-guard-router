@@ -1,8 +1,11 @@
 import Component from "sap/ui/core/Component";
 import ComponentContainer from "sap/ui/core/ComponentContainer";
 import UIComponent from "sap/ui/core/UIComponent";
+import View from "sap/ui/core/mvc/View";
 import HashChanger from "sap/ui/core/routing/HashChanger";
+import { isPlainObject } from "ui5/guard/router/GuardConfig";
 import NavigationOutcome from "ui5/guard/router/NavigationOutcome";
+import Router from "ui5/guard/router/Router";
 import type { GuardContext, GuardFn, GuardResult, GuardRouter } from "ui5/guard/router/types";
 import {
 	captureHashWrites,
@@ -607,5 +610,178 @@ QUnit.test(
 			assert.strictEqual(settled.status, NavigationOutcome.Blocked, "the child's navigation is blocked");
 			assert.strictEqual(probe.owners.length, 2, "the child's guard ran for both displays");
 		});
+	},
+);
+
+QUnit.test(
+	"UIComponent destroy with an in-flight async guard deregisters cleanly and allows recreating the same component ID",
+	async function (assert: Assert) {
+		const componentId = "test-flp-restart-component";
+		initHashChanger();
+		const hashChanger = HashChanger.getInstance();
+		const countHashListeners = (): number => {
+			const registry: unknown = Reflect.get(hashChanger, "mEventRegistry");
+			const listeners = isPlainObject(registry) ? registry.hashChanged : undefined;
+			return Array.isArray(listeners) ? listeners.length : 0;
+		};
+		const baselineListeners = countHashListeners();
+
+		const createManifest = (): Promise<Component> =>
+			Component.create({ id: componentId, name: "ui5.guard.router.qunit.fixtures.manifest" });
+		const first = await createManifest();
+		if (!(first instanceof UIComponent)) throw new Error("Expected UIComponent");
+		let second: Component | undefined;
+		try {
+			const firstRouter = getComponentRouter(first);
+			firstRouter.initialize();
+			await waitForRoute(firstRouter, "home");
+
+			const pendingGuard = Promise.withResolvers<boolean>();
+			let inFlightSignal: AbortSignal | undefined;
+			firstRouter.addGuard((context) => {
+				if (context.toRoute !== "protected") return true;
+				inFlightSignal = context.signal;
+				return pendingGuard.promise;
+			});
+			firstRouter.navTo("protected");
+			const settledPromise = firstRouter.navigationSettled();
+			assert.ok(inFlightSignal && !inFlightSignal.aborted, "guard active before destroy()");
+
+			// UIComponent.destroy() deletes _oRouter before calling exit().
+			let routerInExit: unknown = "not-called";
+			const originalExit = first.exit?.bind(first);
+			first.exit = function (): void {
+				routerInExit = first.getRouter();
+				originalExit?.();
+			};
+
+			first.destroy();
+
+			assert.strictEqual(routerInExit, undefined, "getRouter() is undefined during Component.exit()");
+			assert.ok(inFlightSignal!.aborted, "in-flight guard signal is aborted on destroy()");
+			assert.strictEqual(
+				(await settledPromise).status,
+				NavigationOutcome.Cancelled,
+				"pending navigation cancelled",
+			);
+			assert.strictEqual(countHashListeners(), baselineListeners, "no HashChanger listeners leak");
+
+			// Late resolution of the aborted guard must not interfere with a recreated component.
+			pendingGuard.resolve(true);
+			await flushPromises();
+
+			// Recreate with the exact same deterministic component ID (as FLP does on app reopen).
+			second = await createManifest();
+			const secondRouter = getComponentRouter(second);
+			secondRouter.initialize();
+			await waitForRoute(secondRouter, "home");
+
+			secondRouter.navTo("protected");
+			assert.strictEqual(
+				(await secondRouter.navigationSettled()).status,
+				NavigationOutcome.Blocked,
+				"manifest guards still work on the recreated component",
+			);
+		} finally {
+			if (!first.isDestroyed()) first.destroy();
+			if (second && !second.isDestroyed()) second.destroy();
+			hashChanger.setHash("");
+		}
+	},
+);
+
+QUnit.test(
+	"UIComponent.getRouterFor() is undefined during root-view beforeExit; throwing aborts deregister() while guarding allows recreating the same component ID",
+	async function (assert: Assert) {
+		initHashChanger();
+		const hashChanger = HashChanger.getInstance();
+		const leaveGuard = (): boolean => true;
+		const createNested = (id: string): Promise<Component> =>
+			Component.create({ id, name: "ui5.guard.router.qunit.fixtures.nested", manifest: true });
+
+		const unguardedId = "test-root-view-exit-unguarded";
+		const guardedId = "test-root-view-exit-guarded";
+		const unguarded = await createNested(unguardedId);
+		if (!(unguarded instanceof UIComponent)) throw new Error("Expected UIComponent");
+
+		let unguardedRoot: View | undefined;
+		let unguardedOnExit: (() => void) | undefined;
+		let guardedFirst: Component | undefined;
+		let guardedSecond: Component | undefined;
+		try {
+			const loadedRoot = await unguarded.rootControlLoaded();
+			if (!(loadedRoot instanceof View)) throw new Error("Expected root View");
+			unguardedRoot = loadedRoot;
+			const unguardedRouter = getComponentRouter(unguarded);
+			unguardedRouter.addLeaveGuard("home", leaveGuard);
+			await waitForRoute(unguardedRouter, "home");
+
+			// Controller.onExit() runs on View.beforeExit. UIComponent.destroy() already deleted _oRouter.
+			let routerInUnguardedExit: unknown = "not-called";
+			unguardedOnExit = (): void => {
+				routerInUnguardedExit = UIComponent.getRouterFor(loadedRoot);
+				Reflect.apply(unguardedRouter.removeLeaveGuard, routerInUnguardedExit, ["home", leaveGuard]);
+			};
+			unguardedRoot.attachBeforeExit(unguardedOnExit);
+
+			assert.throws(
+				() => unguarded.destroy(),
+				TypeError,
+				"unguarded router access in root-view beforeExit throws",
+			);
+			assert.strictEqual(
+				routerInUnguardedExit,
+				undefined,
+				"getRouterFor(rootView) is undefined in root-view exit",
+			);
+			assert.notOk(unguarded.isDestroyed(), "the throw aborts ManagedObject.destroy() before deregister()");
+
+			let duplicateError: unknown;
+			try {
+				await createNested(unguardedId);
+			} catch (error) {
+				duplicateError = error;
+			}
+			assert.ok(
+				/duplicate id/.test(String(duplicateError)),
+				`recreating fails with duplicate id: ${String(duplicateError)}`,
+			);
+
+			// Guarded root-view exit: optional check prevents throwing, so deregister() completes and ID reuse works.
+			guardedFirst = await createNested(guardedId);
+			if (!(guardedFirst instanceof UIComponent)) throw new Error("Expected UIComponent");
+			const guardedRoot = await guardedFirst.rootControlLoaded();
+			if (!(guardedRoot instanceof View)) throw new Error("Expected root View");
+			const guardedRouter = getComponentRouter(guardedFirst);
+			guardedRouter.addLeaveGuard("home", leaveGuard);
+			await waitForRoute(guardedRouter, "home");
+
+			let routerInGuardedExit: unknown = "not-called";
+			guardedRoot.attachBeforeExit(() => {
+				routerInGuardedExit = UIComponent.getRouterFor(guardedRoot);
+				if (routerInGuardedExit instanceof Router) routerInGuardedExit.removeLeaveGuard("home", leaveGuard);
+			});
+			guardedFirst.destroy();
+			assert.strictEqual(
+				routerInGuardedExit,
+				undefined,
+				"getRouterFor(rootView) is undefined in guarded exit too",
+			);
+			assert.ok(
+				guardedFirst.isDestroyed(),
+				"guarded root-view exit lets ManagedObject.destroy() complete deregister()",
+			);
+
+			guardedSecond = await createNested(guardedId);
+			await waitForRoute(getComponentRouter(guardedSecond), "home");
+			assert.strictEqual(guardedSecond.getId(), guardedId, "recreating the component with the same ID succeeds");
+		} finally {
+			if (unguardedRoot && unguardedOnExit) unguardedRoot.detachBeforeExit(unguardedOnExit);
+			if (unguardedRoot && !unguardedRoot.isDestroyed()) unguardedRoot.destroy();
+			if (!unguarded.isDestroyed()) unguarded.destroy();
+			if (guardedFirst && !guardedFirst.isDestroyed()) guardedFirst.destroy();
+			if (guardedSecond && !guardedSecond.isDestroyed()) guardedSecond.destroy();
+			hashChanger.setHash("");
+		}
 	},
 );
