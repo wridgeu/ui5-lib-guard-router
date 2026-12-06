@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.2](https://github.com/wridgeu/ui5-lib-guard-router/compare/v1.8.1...v1.8.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **router:** harden teardown safety and add FLP restart coverage ([#87](https://github.com/wridgeu/ui5-lib-guard-router/issues/87)) ([7d23527](https://github.com/wridgeu/ui5-lib-guard-router/commit/7d2352732b497b287058bd22c6eea4cc212dfdfc))
+
 ## [1.8.1](https://github.com/wridgeu/ui5-lib-guard-router/compare/v1.8.0...v1.8.1) (2026-11-28)
 
 
