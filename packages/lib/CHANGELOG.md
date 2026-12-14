@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/wridgeu/ui5-lib-guard-router/compare/v1.8.2...v2.0.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* The published npm package root is now the UI5 build output directory directly (resources/, index.d.ts, .ui5/build-manifest.json) without an outer dist/ prefix. Type declarations expose only the four public modules via package.json #types/* imports (requires TypeScript moduleResolution Bundler, Node16, or NodeNext).
+
+### Features
+
+* publish native UI5 dist root and emit public declarations via tsc ([#89](https://github.com/wridgeu/ui5-lib-guard-router/issues/89)) ([f7eae90](https://github.com/wridgeu/ui5-lib-guard-router/commit/f7eae907d43a0964c6ffbc44a7b0c4e47546fc2b))
+
 ## [1.8.2](https://github.com/wridgeu/ui5-lib-guard-router/compare/v1.8.1...v1.8.2) (2026-12-06)
 
 
