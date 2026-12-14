@@ -37,6 +37,7 @@
 	"scripts": {
 		"clean": "rimraf dist",
 		"build": "ui5 build --clean-dest --create-build-manifest && node ../../scripts/stage-dist-package.mjs",
+		"prepublishOnly": "node -e \"console.error('Publish ./packages/lib/dist instead of packages/lib directly.'); process.exit(1);\"",
 		"start": "ui5 serve",
 		"start:compat:120": "ui5 serve --config ui5.compat-1.120.yaml",
 		"test": "echo \"Run tests from monorepo root: npm run test:qunit\" && exit 1",

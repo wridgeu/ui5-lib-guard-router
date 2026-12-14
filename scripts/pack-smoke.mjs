@@ -1,10 +1,12 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import ts from "typescript";
 import rootPackage from "../package.json" with { type: "json" };
 import { npmArgs } from "./npm-command.mjs";
 import { verifyInstalledPackageMaps, verifyTsServerDefinitions } from "./package-map-checks.mjs";
@@ -104,20 +106,118 @@ function getFreePort() {
 }
 
 /**
- * Resolve `tsserver.js` from an isolated consumer project's installed TypeScript package.
+ * Resolve the first matching module path from an isolated consumer project.
  * @param {string} consumerDir
+ * @param {string[]} candidates
+ * @param {string} label
  * @returns {string}
  */
-function resolveConsumerTsServer(consumerDir) {
+function resolveConsumerModule(consumerDir, candidates, label) {
 	const consumerRequire = createRequire(path.join(consumerDir, "package.json"));
-	for (const candidate of ["typescript/lib/tsserver.js", "@typescript/old/lib/tsserver.js"]) {
+	for (const candidate of candidates) {
 		try {
 			return consumerRequire.resolve(candidate);
 		} catch {
 			// Try next candidate.
 		}
 	}
-	throw new Error(`Could not locate tsserver.js in ${consumerDir}`);
+	throw new Error(`Could not locate ${label} in ${consumerDir}`);
+}
+
+/**
+ * Resolve `tsserver.js` from an isolated consumer project's installed TypeScript package.
+ * @param {string} consumerDir
+ * @returns {string}
+ */
+function resolveConsumerTsServer(consumerDir) {
+	return resolveConsumerModule(
+		consumerDir,
+		["typescript/lib/tsserver.js", "@typescript/old/lib/tsserver.js"],
+		"tsserver.js",
+	);
+}
+
+/**
+ * Resolve a CLI binary declared in an installed package's `package.json` `bin` field.
+ * Works even when the package restricts subpath imports via `exports` (as `@typescript/native` does).
+ * @param {string} consumerDir
+ * @param {string} packageName
+ * @param {string[]} binNames
+ * @returns {string}
+ */
+function resolveConsumerPackageBin(consumerDir, packageName, binNames) {
+	const consumerRequire = createRequire(path.join(consumerDir, "package.json"));
+	const pkgJsonPath = consumerRequire.resolve(`${packageName}/package.json`);
+	/** @type {unknown} */
+	const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+	if (!isPlainObject(pkgJson)) {
+		throw new Error(`Invalid package.json at ${pkgJsonPath}`);
+	}
+	const bin = pkgJson.bin;
+	if (typeof bin === "string") {
+		return path.resolve(path.dirname(pkgJsonPath), bin);
+	}
+	if (isPlainObject(bin)) {
+		for (const name of binNames) {
+			if (typeof bin[name] === "string") {
+				return path.resolve(path.dirname(pkgJsonPath), bin[name]);
+			}
+		}
+	}
+	throw new Error(`Could not locate bin (${binNames.join(", ")}) for ${packageName} in ${consumerDir}`);
+}
+
+/**
+ * Resolve the TypeScript 6 compiler CLI from an isolated consumer project.
+ * @param {string} consumerDir
+ * @returns {string}
+ */
+function resolveConsumerTsc6(consumerDir) {
+	return resolveConsumerPackageBin(consumerDir, "typescript", ["tsc", "tsc6"]);
+}
+
+/**
+ * Resolve the TypeScript 7 (`@typescript/native`) compiler CLI from an isolated consumer project.
+ * @param {string} consumerDir
+ * @returns {string}
+ */
+function resolveConsumerTsc7(consumerDir) {
+	return resolveConsumerPackageBin(consumerDir, "@typescript/native", ["tsc"]);
+}
+
+/**
+ * Parse `index.d.ts` with the TypeScript AST and return its declared ambient module names
+ * and the `#types/*` specifiers each module re-exports from.
+ * @param {string} filePath
+ * @param {string} content
+ * @returns {Map<string, string[]>}
+ */
+function parseAmbientIndexDeclarations(filePath, content) {
+	const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+	/** @type {Map<string, string[]>} */
+	const declared = new Map();
+	for (const statement of sourceFile.statements) {
+		if (
+			ts.isModuleDeclaration(statement) &&
+			ts.isStringLiteral(statement.name) &&
+			statement.body &&
+			ts.isModuleBlock(statement.body)
+		) {
+			/** @type {string[]} */
+			const specifiers = [];
+			for (const inner of statement.body.statements) {
+				if (
+					ts.isExportDeclaration(inner) &&
+					inner.moduleSpecifier &&
+					ts.isStringLiteral(inner.moduleSpecifier)
+				) {
+					specifiers.push(inner.moduleSpecifier.text);
+				}
+			}
+			declared.set(statement.name.text, specifiers);
+		}
+	}
+	return declared;
 }
 
 /**
@@ -259,6 +359,7 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 			tarballPath,
 			`@openui5/types@${rootPackage.devDependencies["@openui5/types"]}`,
 			`typescript@${rootPackage.devDependencies.typescript}`,
+			`@typescript/native@${rootPackage.devDependencies["@typescript/native"]}`,
 		],
 		{ cwd: tsDir },
 	);
@@ -318,24 +419,26 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		}
 	}
 
-	const indexDtsContent = await readFile(path.join(installedPkgDir, "index.d.ts"), "utf8");
-	for (const expectedSnippet of [
-		'declare module "ui5/guard/router/Router"',
-		'from "#types/Router"',
-		'declare module "ui5/guard/router/types"',
-		'from "#types/types"',
-		'declare module "ui5/guard/router/NavigationOutcome"',
-		'from "#types/NavigationOutcome"',
-		'declare module "ui5/guard/router/library"',
-		'from "#types/library"',
-	]) {
-		if (!indexDtsContent.includes(expectedSnippet)) {
-			throw new Error(`Installed index.d.ts is missing expected snippet: ${expectedSnippet}`);
-		}
+	const indexDtsPath = path.join(installedPkgDir, "index.d.ts");
+	const indexDtsContent = await readFile(indexDtsPath, "utf8");
+	const declaredModules = parseAmbientIndexDeclarations(indexDtsPath, indexDtsContent);
+	const expectedAmbientModules = [
+		["ui5/guard/router/Router", "#types/Router"],
+		["ui5/guard/router/types", "#types/types"],
+		["ui5/guard/router/NavigationOutcome", "#types/NavigationOutcome"],
+		["ui5/guard/router/library", "#types/library"],
+	];
+	if (declaredModules.size !== expectedAmbientModules.length) {
+		throw new Error(
+			`Expected exactly ${expectedAmbientModules.length} ambient module declarations in index.d.ts, found ${declaredModules.size}: ${[...declaredModules.keys()].join(", ")}`,
+		);
 	}
-	for (const internalName of internalModules) {
-		if (indexDtsContent.includes(internalName)) {
-			throw new Error(`Installed index.d.ts must not expose internal module ${internalName}`);
+	for (const [moduleName, expectedSpecifier] of expectedAmbientModules) {
+		const specifiers = declaredModules.get(moduleName);
+		if (!specifiers || specifiers.length === 0 || !specifiers.every((spec) => spec === expectedSpecifier)) {
+			throw new Error(
+				`Installed index.d.ts module "${moduleName}" must re-export from "${expectedSpecifier}", got ${JSON.stringify(specifiers)}`,
+			);
 		}
 	}
 
@@ -396,8 +499,10 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		throw new Error(`Expected exactly 4 public .d.ts.map files, found ${mapSummary.dtsMapCount}`);
 	}
 
-	// Verify consumer TypeScript compilation across Bundler, Node16, and NodeNext (with skipLibCheck: false).
-	run(npmCommand, [...npmBaseArgs, "exec", "tsc", "--", "--noEmit", "-p", "tsconfig.json"], { cwd: tsDir });
+	// Verify consumer TypeScript compilation with both TS 6 and TS 7 across Bundler, Node16, and NodeNext (skipLibCheck: false).
+	const consumerTsc6 = resolveConsumerTsc6(tsDir);
+	const consumerTsc7 = resolveConsumerTsc7(tsDir);
+	const tsConfigsToCheck = ["tsconfig.json"];
 	for (const mode of [
 		{ name: "node16", module: "Node16", moduleResolution: "Node16" },
 		{ name: "nodenext", module: "NodeNext", moduleResolution: "NodeNext" },
@@ -420,10 +525,15 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 				2,
 			)}\n`,
 		);
-		run(npmCommand, [...npmBaseArgs, "exec", "tsc", "--", "--noEmit", "-p", modeConfigName], { cwd: tsDir });
+		tsConfigsToCheck.push(modeConfigName);
+	}
+	for (const tscBin of [consumerTsc6, consumerTsc7]) {
+		for (const configName of tsConfigsToCheck) {
+			run(process.execPath, [tscBin, "--noEmit", "-p", configName], { cwd: tsDir });
+		}
 	}
 
-	// Verify internal modules are not exposed in the consumer type surface.
+	// Verify internal modules are not exposed in the consumer type surface (must fail specifically with TS2307).
 	await writeFile(
 		path.join(tsDir, "internal-import.ts"),
 		'import GuardPipeline from "ui5/guard/router/GuardPipeline";\nvoid GuardPipeline;\n',
@@ -446,12 +556,22 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		)}\n`,
 	);
 	const internalImportResult = spawnSync(
-		npmCommand,
-		[...npmBaseArgs, "exec", "tsc", "--", "--noEmit", "-p", "tsconfig.internal-check.json"],
+		process.execPath,
+		[consumerTsc6, "--noEmit", "-p", "tsconfig.internal-check.json"],
 		{ cwd: tsDir, encoding: "utf8", shell: false },
 	);
-	if (internalImportResult.status === 0) {
-		throw new Error("Expected importing internal module ui5/guard/router/GuardPipeline to fail typechecking");
+	if (internalImportResult.error) {
+		throw internalImportResult.error;
+	}
+	const internalImportOutput = `${internalImportResult.stdout ?? ""}\n${internalImportResult.stderr ?? ""}`;
+	if (
+		internalImportResult.status === 0 ||
+		!internalImportOutput.includes("TS2307") ||
+		!internalImportOutput.includes("ui5/guard/router/GuardPipeline")
+	) {
+		throw new Error(
+			`Expected importing internal module ui5/guard/router/GuardPipeline to fail with TS2307, got status=${String(internalImportResult.status)}\n${internalImportOutput}`,
+		);
 	}
 
 	// Verify real tsserver Go to Definition lands on exact declarations in installed original sources.
@@ -747,6 +867,10 @@ async function verifyJavaScriptUi5Consumer({ tempDir, tarballPath, npmCommand, n
 					resolve(undefined);
 				}
 			});
+			server.once("error", (error) => {
+				clearTimeout(timer);
+				reject(new Error(`Failed to spawn ui5 serve: ${error.message}`, { cause: error }));
+			});
 			server.once("exit", (code) => {
 				clearTimeout(timer);
 				reject(new Error(`ui5 serve exited early with code ${String(code)} (stderr: ${stderr.trim()})`));
@@ -783,7 +907,9 @@ async function verifyJavaScriptUi5Consumer({ tempDir, tarballPath, npmCommand, n
 			server.once("close", () => resolve(undefined));
 		});
 		server.kill();
+		const killTimer = setTimeout(() => server.kill("SIGKILL"), 2000);
 		await closed;
+		clearTimeout(killTimer);
 	}
 }
 
@@ -809,23 +935,23 @@ async function verifyWorkspaceServesLiveSources() {
 
 async function main() {
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), "ui5-guard-pack-"));
-	let tarballPath = "";
 	const [npmCommand, npmBaseArgs] = npmArgs();
 
 	try {
 		run(npmCommand, [...npmBaseArgs, "run", "build", "--workspace=packages/lib"]);
 		const nativeManifestBytes = await readFile(path.join(libDistDir, ".ui5", "build-manifest.json"));
 
-		const tarballName = runAndCapture(npmCommand, [...npmBaseArgs, "pack", "--silent"], { cwd: libDistDir });
-		tarballPath = path.join(libDistDir, tarballName.slice(tarballName.lastIndexOf("\n") + 1));
+		const tarballName = runAndCapture(
+			npmCommand,
+			[...npmBaseArgs, "pack", "--silent", "--pack-destination", tempDir],
+			{ cwd: libDistDir },
+		);
+		const tarballPath = path.join(tempDir, tarballName.slice(tarballName.lastIndexOf("\n") + 1));
 
 		await verifyWorkspaceServesLiveSources();
 		await verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBytes, npmCommand, npmBaseArgs });
 		await verifyJavaScriptUi5Consumer({ tempDir, tarballPath, npmCommand, npmBaseArgs });
 	} finally {
-		if (tarballPath) {
-			await rm(tarballPath, { force: true });
-		}
 		await rm(tempDir, { recursive: true, force: true });
 	}
 }

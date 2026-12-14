@@ -36,23 +36,40 @@ function findFiles(dir, suffix) {
 }
 
 /**
- * Assert that a relative path stays inside `rootDir` and points to an existing file.
- * @param {{ rootDir: string; baseDir: string; rawSourceRoot: string; rawSource: string; mapPath: string }} input
+ * Check whether a path string is absolute on POSIX or Windows (including drive-rooted paths).
+ * @param {string} rawPath
+ * @returns {boolean}
  */
-function assertResolvedInsidePackage({ rootDir, baseDir, rawSourceRoot, rawSource, mapPath }) {
+function isAbsoluteSourcePath(rawPath) {
+	return path.posix.isAbsolute(rawPath) || path.win32.isAbsolute(rawPath);
+}
+
+/**
+ * Assert that a raw source path or sourceRoot is portable (POSIX separators, non-absolute).
+ * @param {{ rawSourceRoot: string; rawSource: string; mapPath: string }} input
+ */
+function assertPortableSourcePath({ rawSourceRoot, rawSource, mapPath }) {
 	if (rawSourceRoot.includes("\\") || rawSource.includes("\\")) {
 		throw new Error(
 			`Map ${mapPath} contains non-portable backslash separator: "${rawSourceRoot}" / "${rawSource}"`,
 		);
 	}
-	if (path.posix.isAbsolute(rawSourceRoot) || path.posix.isAbsolute(rawSource) || /^[A-Za-z]:/.test(rawSource)) {
+	if (isAbsoluteSourcePath(rawSourceRoot) || isAbsoluteSourcePath(rawSource)) {
 		throw new Error(`Map ${mapPath} contains absolute path: "${rawSourceRoot}" / "${rawSource}"`);
 	}
+}
+
+/**
+ * Assert that a relative path stays inside `rootDir` and points to an existing file.
+ * @param {{ rootDir: string; baseDir: string; rawSourceRoot: string; rawSource: string; mapPath: string }} input
+ */
+function assertResolvedInsidePackage({ rootDir, baseDir, rawSourceRoot, rawSource, mapPath }) {
+	assertPortableSourcePath({ rawSourceRoot, rawSource, mapPath });
 
 	const joined = rawSourceRoot ? path.posix.join(rawSourceRoot, rawSource) : rawSource;
 	const resolved = path.resolve(baseDir, joined);
 	const relFromRoot = path.relative(path.resolve(rootDir), resolved);
-	if (relFromRoot.startsWith("..") || path.isAbsolute(relFromRoot)) {
+	if (relFromRoot === ".." || relFromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(relFromRoot)) {
 		throw new Error(`Map ${mapPath} escapes installed package root: "${joined}" -> ${resolved}`);
 	}
 	try {
@@ -80,9 +97,6 @@ function validateJsMapObject({ packageDir, mapPath, mapObject, allowEmptySources
 	}
 
 	const rawSourceRoot = typeof mapObject.sourceRoot === "string" ? mapObject.sourceRoot : "";
-	if (rawSourceRoot.includes("\\")) {
-		throw new Error(`JS source map ${mapPath} sourceRoot contains backslash: "${rawSourceRoot}"`);
-	}
 
 	const rawContent = mapObject.sourcesContent;
 	const hasEmbeddedContent =
@@ -94,9 +108,7 @@ function validateJsMapObject({ packageDir, mapPath, mapObject, allowEmptySources
 		if (typeof entry !== "string" || entry.length === 0) {
 			throw new Error(`JS source map ${mapPath} contains invalid source entry`);
 		}
-		if (entry.includes("\\")) {
-			throw new Error(`JS source map ${mapPath} source contains backslash: "${entry}"`);
-		}
+		assertPortableSourcePath({ rawSourceRoot, rawSource: entry, mapPath });
 		if (!hasEmbeddedContent) {
 			assertResolvedInsidePackage({
 				rootDir: packageDir,
@@ -204,6 +216,18 @@ export function verifyInstalledPackageMaps(packageDir) {
 }
 
 /**
+ * Compare two resolved filesystem paths respecting platform case sensitivity.
+ * @param {string} left
+ * @param {string} right
+ * @returns {boolean}
+ */
+function sameResolvedPath(left, right) {
+	const a = path.resolve(left);
+	const b = path.resolve(right);
+	return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/**
  * Exercise real `tsserver` `definitionAndBoundSpan` on a consumer file and verify that each check
  * resolves to the expected original source file and declaration line inside the installed package.
  *
@@ -224,9 +248,36 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 	/** @type {Buffer} */
 	let buffer = Buffer.alloc(0);
 	let stderr = "";
-	/** @type {Map<number, (message: Record<string, unknown>) => void>} */
+	/** @type {Error | undefined} */
+	let fatalError;
+	/** @type {Map<number, { resolve: (message: Record<string, unknown>) => void; reject: (error: Error) => void }>} */
 	const pending = new Map();
 	let seq = 0;
+
+	/** @param {Error} error */
+	function failAllPending(error) {
+		if (!fatalError) {
+			fatalError = error;
+		}
+		for (const [requestSeq, entry] of pending) {
+			pending.delete(requestSeq);
+			entry.reject(error);
+		}
+	}
+
+	child.on("error", (error) => {
+		failAllPending(new Error(`Failed to spawn tsserver (${tsserverPath}): ${error.message}`, { cause: error }));
+	});
+
+	child.on("exit", (code, signal) => {
+		if (pending.size > 0) {
+			failAllPending(
+				new Error(
+					`tsserver exited unexpectedly (code=${String(code)}, signal=${String(signal)}; stderr: ${stderr.trim()})`,
+				),
+			);
+		}
+	});
 
 	child.stderr.on("data", (chunk) => {
 		stderr += String(chunk);
@@ -240,19 +291,29 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 			if (headerEnd === -1) break;
 			const header = buffer.subarray(0, headerEnd).toString("utf8");
 			const match = /Content-Length:\s*(\d+)/i.exec(header);
-			if (!match) break;
+			if (!match) {
+				buffer = buffer.subarray(headerEnd + 4);
+				continue;
+			}
 			const contentLength = Number(match[1]);
 			const bodyStart = headerEnd + 4;
 			if (buffer.length < bodyStart + contentLength) break;
 			const bodyText = buffer.subarray(bodyStart, bodyStart + contentLength).toString("utf8");
 			buffer = buffer.subarray(bodyStart + contentLength);
 			/** @type {unknown} */
-			const message = JSON.parse(bodyText);
+			let message;
+			try {
+				message = JSON.parse(bodyText);
+			} catch (error) {
+				const errMsg = error instanceof Error ? error.message : String(error);
+				failAllPending(new Error(`tsserver emitted malformed JSON frame: ${errMsg}`, { cause: error }));
+				return;
+			}
 			if (isPlainObject(message) && message.type === "response" && typeof message.request_seq === "number") {
-				const resolve = pending.get(message.request_seq);
-				if (resolve) {
+				const waiter = pending.get(message.request_seq);
+				if (waiter) {
 					pending.delete(message.request_seq);
-					resolve(message);
+					waiter.resolve(message);
 				}
 			}
 		}
@@ -264,6 +325,9 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 	 * @returns {Promise<Record<string, unknown>>}
 	 */
 	function sendRequest(command, args) {
+		if (fatalError) {
+			return Promise.reject(fatalError);
+		}
 		seq++;
 		const requestSeq = seq;
 		return new Promise((resolve, reject) => {
@@ -271,9 +335,15 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 				pending.delete(requestSeq);
 				reject(new Error(`tsserver timed out waiting for "${command}" (stderr: ${stderr.trim()})`));
 			}, 20_000);
-			pending.set(requestSeq, (message) => {
-				clearTimeout(timer);
-				resolve(message);
+			pending.set(requestSeq, {
+				resolve: (message) => {
+					clearTimeout(timer);
+					resolve(message);
+				},
+				reject: (error) => {
+					clearTimeout(timer);
+					reject(error);
+				},
 			});
 			child.stdin.write(`${JSON.stringify({ seq: requestSeq, type: "request", command, arguments: args })}\n`);
 		});
@@ -302,10 +372,14 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 					return false;
 				}
 				if (typeof entry.start.line !== "number") return false;
-				if (path.resolve(entry.file).toLowerCase() !== expectedAbs.toLowerCase()) return false;
-				const targetLines = readFileSync(entry.file, "utf8").split(/\r?\n/);
-				const lineText = targetLines[entry.start.line - 1] ?? "";
-				return lineText.includes(check.expectedLineIncludes);
+				if (!sameResolvedPath(entry.file, expectedAbs)) return false;
+				try {
+					const targetLines = readFileSync(entry.file, "utf8").split(/\r?\n/);
+					const lineText = targetLines[entry.start.line - 1] ?? "";
+					return lineText.includes(check.expectedLineIncludes);
+				} catch {
+					return false;
+				}
 			});
 
 			if (!matched) {
@@ -315,7 +389,12 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 							return String(entry);
 						}
 						const lineNum = typeof entry.start.line === "number" ? entry.start.line : 0;
-						const targetLine = (readFileSync(entry.file, "utf8").split(/\r?\n/)[lineNum - 1] ?? "").trim();
+						let targetLine = "<unreadable>";
+						try {
+							targetLine = (readFileSync(entry.file, "utf8").split(/\r?\n/)[lineNum - 1] ?? "").trim();
+						} catch {
+							// Keep fallback label when tsserver points to a missing path.
+						}
 						return `${path.relative(consumerDir, entry.file).replaceAll("\\", "/")}:${lineNum} -> ${targetLine}`;
 					})
 					.join("; ");
@@ -338,7 +417,7 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 		} catch {
 			// Ignore write errors if tsserver already exited.
 		}
-		const killTimer = setTimeout(() => child.kill(), 2000);
+		const killTimer = setTimeout(() => child.kill("SIGKILL"), 2000);
 		await closed;
 		clearTimeout(killTimer);
 	}

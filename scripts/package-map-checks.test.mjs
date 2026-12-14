@@ -122,3 +122,45 @@ await test("verifyInstalledPackageMaps fails when a .js.map lacks sourcesContent
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+await test("verifyInstalledPackageMaps fails when a .js.map embeds sourcesContent but leaks an absolute build path", () => {
+	const root = createValidPackageFixture();
+	try {
+		const mapPath = path.join(root, "resources", "ui5", "guard", "router", "Router.js.map");
+		writeFileSync(
+			mapPath,
+			JSON.stringify({
+				version: 3,
+				file: "Router.js",
+				sources: ["/home/runner/work/Router.ts"],
+				sourcesContent: ["export default class Router {}\n"],
+				names: [],
+				mappings: "AAAA",
+			}),
+		);
+		assert.throws(() => verifyInstalledPackageMaps(root), /absolute path/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+await test("verifyInstalledPackageMaps fails when a .d.ts.map sourceRoot is a Windows drive path", () => {
+	const root = createValidPackageFixture();
+	try {
+		const mapPath = path.join(root, "resources", "ui5", "guard", "router", "Router.d.ts.map");
+		writeFileSync(
+			mapPath,
+			JSON.stringify({
+				version: 3,
+				file: "Router.d.ts",
+				sourceRoot: "C:/repo",
+				sources: ["src/Router.ts"],
+				names: [],
+				mappings: ";AAAA",
+			}),
+		);
+		assert.throws(() => verifyInstalledPackageMaps(root), /absolute path/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
