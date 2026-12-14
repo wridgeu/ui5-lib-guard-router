@@ -59,5 +59,8 @@ jobs:
 
             - run: npm ci
 
-            # Builds the library through prepublishOnly. Authenticates via GitHub OIDC (id-token: write); empty token prevents PAT override
-            - run: NODE_AUTH_TOKEN="" npm publish -w packages/lib --provenance --access public
+            - run: npm run build
+
+            # Publishes the staged UI5 build output directory (dist/) directly with its native .ui5/build-manifest.json.
+            # Authenticates via GitHub OIDC (id-token: write); empty token prevents PAT override
+            - run: NODE_AUTH_TOKEN="" npm publish ./packages/lib/dist --provenance --access public

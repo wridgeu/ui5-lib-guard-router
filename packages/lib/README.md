@@ -21,7 +21,7 @@ npm install ui5-lib-guard-router
 ```
 
 > [!NOTE]
-> The npm package is ~300 KB compressed (~1.2 MB unpacked) because it ships the pre-built library (`dist/`) with its source maps and type declarations, and the TypeScript sources (`src/`) that the declaration maps point to. At runtime, the browser loads only the `library-preload.js` bundle (~39 KB, ~11 KB gzipped).
+> The npm package is ~295 KB compressed (~1.2 MB unpacked) because it ships the pre-built library (`resources/`, `index.d.ts`, `.ui5/build-manifest.json`) with its source maps and public type declarations, plus the TypeScript sources (`src/`) that the declaration maps point to. At runtime, the browser loads only the `library-preload.js` bundle (~39 KB, ~11 KB gzipped).
 
 ### TypeScript
 
@@ -31,11 +31,12 @@ If your app does not already depend on UI5 typings, install them (`@sapui5/types
 npm install -D @openui5/types
 ```
 
-Add both packages to `compilerOptions.types`:
+Add both packages to `compilerOptions.types` (requires a modern TypeScript `moduleResolution` such as `"Bundler"`, `"Node16"`, or `"NodeNext"` so `index.d.ts` can resolve its `#types/*` subpath imports):
 
 ```json
 {
 	"compilerOptions": {
+		"moduleResolution": "Bundler",
 		"types": ["@openui5/types", "ui5-lib-guard-router"]
 	}
 }
@@ -60,7 +61,7 @@ import type { GuardRedirect, RouteGuardConfig } from "ui5/guard/router/types";
 
 ### Serving the library
 
-`ui5 serve` (UI5 CLI v4 or later) serves the library from `node_modules` without configuration. The package carries a UI5 build manifest (`.ui5/build-manifest.json`) that tells UI5 Tooling to use the pre-built files in `dist/` as they are. `ui5 tree` lists `ui5.guard.router` among the dependencies. The source maps contain the TypeScript sources, so the browser debugger shows those.
+`ui5 serve` (UI5 CLI v4 or later) serves the library from `node_modules` without configuration. The package ships the native UI5 build output at its root, including `.ui5/build-manifest.json` beside `resources/`, so UI5 Tooling serves and builds the pre-built JavaScript files as they are without a transpiler. `ui5 tree` lists `ui5.guard.router` among the dependencies. The JS source maps embed the TypeScript sources for browser debugging, and the declaration maps point to the packaged `src/` files for editor Go to Definition.
 
 When another middleware answers `/resources` before UI5 Tooling does, serve the files statically ahead of it. `fiori-tools-proxy` in Fiori tools projects, for example, forwards `/resources` to the UI5 CDN. With `fiori-tools-servestatic`, which Fiori tools projects already have:
 
@@ -73,10 +74,10 @@ server:
           configuration:
               paths:
                   - path: /resources/ui5/guard/router
-                    src: node_modules/ui5-lib-guard-router/dist/resources/ui5/guard/router
+                    src: node_modules/ui5-lib-guard-router/resources/ui5/guard/router
 ```
 
-Outside Fiori tools, [`ui5-middleware-servestatic`](https://github.com/ui5-community/ui5-ecosystem-showcase/tree/main/packages/ui5-middleware-servestatic) does the same with `mountPath: /resources/ui5/guard/router` and `rootPath: node_modules/ui5-lib-guard-router/dist/resources/ui5/guard/router`.
+Outside Fiori tools, [`ui5-middleware-servestatic`](https://github.com/ui5-community/ui5-ecosystem-showcase/tree/main/packages/ui5-middleware-servestatic) does the same with `mountPath: /resources/ui5/guard/router` and `rootPath: node_modules/ui5-lib-guard-router/resources/ui5/guard/router`.
 
 ### Building and deploying
 
@@ -144,7 +145,29 @@ Replace `my/app` with the namespace of the app. The filters replace those of the
 
 #### Deployed as a reuse library
 
-Deploy `node_modules/ui5-lib-guard-router/dist/resources/ui5/guard/router` once, as a reuse library: to the SAPUI5 ABAP repository, or to the HTML5 application repository on SAP BTP. Apps keep only the `libs` dependency in their manifest, and the launchpad resolves the library from where it is deployed. On SAP BTP, that takes a destination or a CDM content provider for the library; [the blog above](https://community.sap.com/t5/technology-blog-posts-by-members/simplifying-ui5-library-use-on-btp-by-bundling-libraries-at-build-time/ba-p/14304012) links the guides for both.
+Deploy `node_modules/ui5-lib-guard-router/resources/ui5/guard/router` once, as a reuse library: to the SAPUI5 ABAP repository, or to the HTML5 application repository on SAP BTP. Apps keep only the `libs` dependency in their manifest, and the launchpad resolves the library from where it is deployed. On SAP BTP, that takes a destination or a CDM content provider for the library; [the blog above](https://community.sap.com/t5/technology-blog-posts-by-members/simplifying-ui5-library-use-on-btp-by-bundling-libraries-at-build-time/ba-p/14304012) links the guides for both.
+
+#### Filtering developer files in production deployments
+
+When an app includes `ui5.guard.router` via `builder.settings.includeDependency` or `ui5 build self-contained --all`, UI5 Tooling copies the pre-built `resources/ui5/guard/router/` output as-is into the app's build output (~891 KB across 56 files on disk: ~78 KB runtime files including the ~39 KB `library-preload.js`, ~126 KB `-dbg.js`, ~52 KB `.d.ts` for the four public modules, and ~635 KB `.map` files whose JS maps embed TypeScript `sourcesContent`). The library's `src/` folder is **not** copied into app builds.
+
+App-level `builder.resources.excludes` in the consuming app's `ui5.yaml` applies only to the app's own resources and does **not** exclude files from an included pre-built dependency (verified on UI5 CLI 4.0.73 with both namespace-specific and broad `**/*.map` / `**/*.d.ts` globs).
+
+At runtime, browsers fetch only `library-preload.js` (~39 KB, ~11 KB gzipped) unless debug mode or DevTools requests `-dbg.js` or `.map` files. If your deployment policy or scanner blocks `.map` (which contain embedded TypeScript sources) or `.d.ts` files, filter the built deployment artifact by namespace after `ui5 build` (for example, removing `dist/resources/ui5/guard/router/**/*.{map,d.ts}`, and optionally `*-dbg.js`, before archiving or deploying) while leaving the full package intact in `node_modules` for local development and editor Go to Definition.
+
+### Migrating from 1.x package paths (2.0.0)
+
+Starting with the 2.0.0 native package layout, the npm package root is the UI5 build output directory itself (`.ui5/build-manifest.json`, `resources/`, `index.d.ts`, `src/`) with no outer `dist/` prefix.
+
+- **No changes needed** if you consume the package through UI5 Tooling (`ui5 serve`, `ui5 build --include-dependency=ui5.guard.router`, `Component-preload` bundles, `ui5 build self-contained --all`) and TypeScript `compilerOptions.types: ["ui5-lib-guard-router"]` with modern `moduleResolution` (`"Bundler"`, `"Node16"`, or `"NodeNext"`).
+- **Type declarations surface**: `index.d.ts` now declares only the four public modules (`ui5/guard/router/Router`, `ui5/guard/router/types`, `ui5/guard/router/NavigationOutcome`, `ui5/guard/router/library`) using `package.json` `#types/*` subpath imports (legacy `"node"` / Node10 resolution is not supported, and internal helper modules are no longer declared).
+- **Update hardcoded paths** if your config or deployment scripts point directly into `node_modules/ui5-lib-guard-router/dist/`:
+
+| Use case                                                                                           | 1.x path                                                            | 2.0.0+ path                                                    |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Static middleware (`fiori-tools-servestatic`, `ui5-middleware-servestatic`) & reuse-library deploy | `node_modules/ui5-lib-guard-router/dist/resources/ui5/guard/router` | `node_modules/ui5-lib-guard-router/resources/ui5/guard/router` |
+| Package `main` entry point                                                                         | `dist/resources/ui5/guard/router/library.js`                        | `resources/ui5/guard/router/library.js`                        |
+| Package `types` entry point                                                                        | `dist/index.d.ts`                                                   | `index.d.ts`                                                   |
 
 ## Setup
 

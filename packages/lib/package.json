@@ -8,12 +8,13 @@
 		".": {
 			"types": "./dist/index.d.ts",
 			"default": "./dist/resources/ui5/guard/router/library.js"
-		}
+		},
+		"./package.json": "./package.json"
 	},
 	"author": "Marco Beier",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/wridgeu/ui5-lib-guard-router.git",
+		"url": "git+https://github.com/wridgeu/ui5-lib-guard-router.git",
 		"directory": "packages/lib"
 	},
 	"bugs": {
@@ -33,27 +34,15 @@
 		"access": "public"
 	},
 	"type": "module",
-	"files": [
-		"dist/**/*",
-		"!dist/.ui5",
-		".ui5/build-manifest.json",
-		"src/**/*",
-		"ui5.yaml",
-		"README.md",
-		"LICENSE",
-		"CHANGELOG.md"
-	],
 	"scripts": {
 		"clean": "rimraf dist .ui5",
-		"build": "ui5 build --create-build-manifest",
-		"prepublishOnly": "npm run build",
-		"prepack": "node ../../scripts/root-build-manifest.mjs",
-		"postpack": "rimraf .ui5",
+		"build": "ui5 build --clean-dest --create-build-manifest && node ../../scripts/stage-dist-package.mjs",
+		"prepublishOnly": "node -e \"console.error('Publish ./packages/lib/dist instead of packages/lib directly.'); process.exit(1);\"",
 		"start": "ui5 serve",
 		"start:compat:120": "ui5 serve --config ui5.compat-1.120.yaml",
 		"test": "echo \"Run tests from monorepo root: npm run test:qunit\" && exit 1",
 		"typecheck": "tsc --noEmit",
-		"pack:check": "npm run build && npm pack --dry-run"
+		"pack:check": "npm run build && npm pack ./dist --dry-run"
 	},
 	"devDependencies": {
 		"@types/qunit": "^2.19.14",
