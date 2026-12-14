@@ -9,18 +9,25 @@
  * @namespace ui5.guard.router
  * @since 1.2.0
  */
-const NavigationOutcome = Object.freeze({
+const NavigationOutcome: {
 	/** Navigation was allowed and the target route activated. @since 1.2.0 */
-	Committed: "committed",
+	readonly Committed: "committed";
 	/** Navigation was allowed, but no route matched; UI5 continued with bypassed handling. @since 1.3.0 */
-	Bypassed: "bypassed",
+	readonly Bypassed: "bypassed";
 	/** A guard blocked navigation, or the hash changer refused the hash change; the previous route remains active. @since 1.2.0 */
-	Blocked: "blocked",
+	readonly Blocked: "blocked";
 	/** A guard redirected navigation to a different route, or to the route that is displayed, which then does not match again. @since 1.2.0 */
-	Redirected: "redirected",
+	readonly Redirected: "redirected";
 	/** Navigation was cancelled before settling (superseded, stopped, or destroyed). @since 1.2.0 */
-	Cancelled: "cancelled",
+	readonly Cancelled: "cancelled";
 	/** A guard threw or rejected, a redirect target had no valid hash, or applying the decision failed; the previous route remains active. @since 1.4.0 */
+	readonly Error: "error";
+} = Object.freeze({
+	Committed: "committed",
+	Bypassed: "bypassed",
+	Blocked: "blocked",
+	Redirected: "redirected",
+	Cancelled: "cancelled",
 	Error: "error",
 });
 

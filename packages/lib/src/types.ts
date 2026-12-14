@@ -2,7 +2,7 @@ import type Event from "sap/ui/base/Event";
 import type MobileRouter from "sap/m/routing/Router";
 import type { ComponentTargetParameters, RouteInfo } from "sap/ui/core/routing/Router";
 import type UIComponent from "sap/ui/core/UIComponent";
-import type NavigationOutcome from "./NavigationOutcome";
+import type NavigationOutcome from "ui5/guard/router/NavigationOutcome";
 
 /**
  * Redirect target with route name and optional parameters.

@@ -19,7 +19,7 @@ import type {
 	NavigationResult,
 	Router$NavigationSettledEvent,
 	RouteGuardConfig,
-} from "./types";
+} from "ui5/guard/router/types";
 import NavigationOutcome from "./NavigationOutcome";
 import GuardPipeline, { type GuardDecision, isPromiseLike, LOG_COMPONENT } from "./GuardPipeline";
 import {

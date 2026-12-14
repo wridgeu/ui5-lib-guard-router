@@ -90,8 +90,8 @@ npm run test:tooling # node --test for the scripts in scripts/ (*.test.mjs)
 npm run check        # all of the above (fmt:check + lint + typecheck + check:layout + check:diagrams + test:tooling)
 npm run fmt          # auto-format all files
 npm run lint:fix     # auto-fix lint issues
-npm run pack:smoke   # install the packed library in a temp consumer and typecheck it
-npm run pack:check   # build + dry-run pack + consumer smoke test
+npm run pack:smoke   # install the packed tarball in isolated TS + JS UI5 consumers and verify tsc, tsserver Go to Definition, source maps, ui5 serve/build/self-contained, and live workspace sources
+npm run pack:check   # dry-run pack + isolated consumer smoke suite
 npm run release:plan # preview the next release-please version/PR locally
 npm run commitlint   # validate the latest commit message locally
 ```
@@ -124,8 +124,8 @@ Every Mermaid diagram uses this palette; `check:diagrams` rejects a `classDef` t
 ## Build
 
 ```bash
-npm run build        # library → packages/lib/dist/
-npm run clean        # remove dist and .ui5 caches in all packages
+npm run build        # library → staged publishable npm package in packages/lib/dist/
+npm run clean        # remove build outputs in all packages
 ```
 
 ## Releases
@@ -134,7 +134,7 @@ Automated via [release-please](https://github.com/googleapis/release-please) and
 
 1. Merge PRs with [Conventional Commits](https://www.conventionalcommits.org/) into `main` (for example `feat:` or `fix:`)
 2. release-please opens/updates a "Release PR" that bumps versions and maintains `packages/lib/CHANGELOG.md`
-3. Pushing to `main` runs the full reusable CI workflow first (format, lint, typecheck, diagram and tooling checks, pack checks, vendored parity verification, browser tests, OpenUI5 1.120 compatibility, FLP on SAPUI5 1.154 and 1.151); if release-please creates a release, the publish job then builds `packages/lib` and runs `npm publish` with provenance via OIDC
+3. Pushing to `main` runs the full reusable CI workflow first (format, lint, typecheck, diagram and tooling checks, pack checks, vendored parity verification, browser tests, OpenUI5 1.120 compatibility, FLP on SAPUI5 1.154 and 1.151); if release-please creates a release, the publish job builds `packages/lib` (`packages/lib/dist/`) and runs `npm publish ./packages/lib/dist` with provenance via OIDC
 
 `npm run release:plan` previews the next release with `release-please release-pr --dry-run`. It uses `RELEASE_PLEASE_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN` if set, otherwise `gh auth token`.
 

@@ -17,6 +17,7 @@ builder:
         - name: ui5-tooling-transpile-task
           afterTask: replaceVersion
           configuration:
+              generateDts: false
               omitTSFromBuildResult: true
 server:
     customMiddleware:
