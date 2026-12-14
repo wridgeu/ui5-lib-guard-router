@@ -125,7 +125,7 @@ Every Mermaid diagram uses this palette; `check:diagrams` rejects a `classDef` t
 
 ```bash
 npm run build        # library → staged publishable npm package in packages/lib/dist/
-npm run clean        # remove build outputs in all packages
+npm run clean        # remove dist and .ui5 caches in all packages
 ```
 
 ## Releases

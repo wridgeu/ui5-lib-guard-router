@@ -35,7 +35,7 @@
 	},
 	"type": "module",
 	"scripts": {
-		"clean": "rimraf dist",
+		"clean": "rimraf dist .ui5",
 		"build": "ui5 build --clean-dest --create-build-manifest && node ../../scripts/stage-dist-package.mjs",
 		"prepublishOnly": "node -e \"console.error('Publish ./packages/lib/dist instead of packages/lib directly.'); process.exit(1);\"",
 		"start": "ui5 serve",
