@@ -189,12 +189,18 @@ export function collectDeclarationModuleSpecifiers(filePath, sourceText) {
 	/** @type {string[]} */
 	const specifiers = [];
 
+	for (const reference of sourceFile.referencedFiles) {
+		specifiers.push(reference.fileName);
+	}
+
 	/** @param {ts.Node} node */
 	function visit(node) {
 		if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
 			specifiers.push(node.moduleSpecifier.text);
 		} else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
 			specifiers.push(node.moduleSpecifier.text);
+		} else if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name)) {
+			specifiers.push(node.name.text);
 		} else if (
 			ts.isImportTypeNode(node) &&
 			ts.isLiteralTypeNode(node.argument) &&

@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
@@ -9,7 +9,7 @@ import process from "node:process";
 import ts from "typescript";
 import rootPackage from "../package.json" with { type: "json" };
 import { npmArgs } from "./npm-command.mjs";
-import { verifyInstalledPackageMaps, verifyTsServerDefinitions } from "./package-map-checks.mjs";
+import { sameResolvedPath, verifyInstalledPackageMaps, verifyTsServerDefinitions } from "./package-map-checks.mjs";
 import { isPlainObject } from "./upstream-parity-manifest-utils.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -125,16 +125,23 @@ function resolveConsumerModule(consumerDir, candidates, label) {
 }
 
 /**
- * Resolve `tsserver.js` from an isolated consumer project's installed TypeScript package.
+ * Resolve `tsserver.js` from an isolated consumer project's installed TypeScript package,
+ * supporting both hoisted and nested `@typescript/old` layouts.
  * @param {string} consumerDir
  * @returns {string}
  */
 function resolveConsumerTsServer(consumerDir) {
-	return resolveConsumerModule(
-		consumerDir,
-		["typescript/lib/tsserver.js", "@typescript/old/lib/tsserver.js"],
-		"tsserver.js",
-	);
+	try {
+		return resolveConsumerModule(
+			consumerDir,
+			["typescript/lib/tsserver.js", "@typescript/old/lib/tsserver.js"],
+			"tsserver.js",
+		);
+	} catch {
+		const consumerRequire = createRequire(path.join(consumerDir, "package.json"));
+		const tsPkgRequire = createRequire(consumerRequire.resolve("typescript/package.json"));
+		return tsPkgRequire.resolve("@typescript/old/lib/tsserver.js");
+	}
 }
 
 /**
@@ -465,7 +472,7 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 	// Verify `./package.json` subpath export works via Node module resolution.
 	const consumerRequire = createRequire(path.join(tsDir, "package.json"));
 	const resolvedPkgJson = consumerRequire.resolve("ui5-lib-guard-router/package.json");
-	if (path.resolve(resolvedPkgJson) !== path.resolve(installedPkgDir, "package.json")) {
+	if (!sameResolvedPath(resolvedPkgJson, path.join(installedPkgDir, "package.json"))) {
 		throw new Error(`Unexpected resolved package.json path: ${resolvedPkgJson}`);
 	}
 
@@ -850,6 +857,10 @@ async function verifyJavaScriptUi5Consumer({ tempDir, tarballPath, npmCommand, n
 	});
 
 	let stderr = "";
+	let serverClosed = false;
+	server.once("close", () => {
+		serverClosed = true;
+	});
 	server.stderr.on("data", (chunk) => {
 		stderr += String(chunk);
 	});
@@ -899,17 +910,19 @@ async function verifyJavaScriptUi5Consumer({ tempDir, tarballPath, npmCommand, n
 			}
 		}
 	} finally {
-		const closed = new Promise((resolve) => {
-			if (server.exitCode !== null || server.signalCode !== null) {
-				resolve(undefined);
-				return;
-			}
-			server.once("close", () => resolve(undefined));
-		});
-		server.kill();
-		const killTimer = setTimeout(() => server.kill("SIGKILL"), 2000);
-		await closed;
-		clearTimeout(killTimer);
+		if (!serverClosed && server.pid !== undefined && server.exitCode === null && server.signalCode === null) {
+			const closed = new Promise((resolve) => {
+				if (serverClosed || server.exitCode !== null || server.signalCode !== null) {
+					resolve(undefined);
+					return;
+				}
+				server.once("close", () => resolve(undefined));
+			});
+			server.kill();
+			const killTimer = setTimeout(() => server.kill("SIGKILL"), 2000);
+			await closed;
+			clearTimeout(killTimer);
+		}
 	}
 }
 
@@ -934,7 +947,7 @@ async function verifyWorkspaceServesLiveSources() {
 }
 
 async function main() {
-	const tempDir = await mkdtemp(path.join(os.tmpdir(), "ui5-guard-pack-"));
+	const tempDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "ui5-guard-pack-")));
 	const [npmCommand, npmBaseArgs] = npmArgs();
 
 	try {

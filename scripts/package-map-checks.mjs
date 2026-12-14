@@ -1,6 +1,6 @@
 // Durable source-map, declaration-map, and tsserver Go-to-Definition checks for an installed package.
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { isPlainObject } from "./upstream-parity-manifest-utils.mjs";
@@ -36,12 +36,18 @@ function findFiles(dir, suffix) {
 }
 
 /**
- * Check whether a path string is absolute on POSIX or Windows (including drive-rooted paths).
+ * Check whether a path string is absolute on POSIX or Windows (including drive-rooted,
+ * drive-relative `C:foo`, and `file:` URI forms).
  * @param {string} rawPath
  * @returns {boolean}
  */
 function isAbsoluteSourcePath(rawPath) {
-	return path.posix.isAbsolute(rawPath) || path.win32.isAbsolute(rawPath);
+	return (
+		path.posix.isAbsolute(rawPath) ||
+		path.win32.isAbsolute(rawPath) ||
+		/^[A-Za-z]:/.test(rawPath) ||
+		/^file:/i.test(rawPath)
+	);
 }
 
 /**
@@ -72,13 +78,12 @@ function assertResolvedInsidePackage({ rootDir, baseDir, rawSourceRoot, rawSourc
 	if (relFromRoot === ".." || relFromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(relFromRoot)) {
 		throw new Error(`Map ${mapPath} escapes installed package root: "${joined}" -> ${resolved}`);
 	}
-	try {
-		if (!statSync(resolved).isFile()) {
-			throw new Error(`Map ${mapPath} target is not a file: ${resolved}`);
-		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Map ${mapPath} target does not exist ("${joined}"): ${message}`, { cause: error });
+	const stats = statSync(resolved, { throwIfNoEntry: false });
+	if (!stats) {
+		throw new Error(`Map ${mapPath} target does not exist ("${joined}"): ${resolved}`);
+	}
+	if (!stats.isFile()) {
+		throw new Error(`Map ${mapPath} target is not a file: ${resolved}`);
 	}
 }
 
@@ -216,14 +221,28 @@ export function verifyInstalledPackageMaps(packageDir) {
 }
 
 /**
- * Compare two resolved filesystem paths respecting platform case sensitivity.
+ * Canonicalize a filesystem path via `realpathSync` when it exists, falling back to `path.resolve`.
+ * @param {string} targetPath
+ * @returns {string}
+ */
+function canonicalizePath(targetPath) {
+	const resolved = path.resolve(targetPath);
+	try {
+		return realpathSync(resolved);
+	} catch {
+		return resolved;
+	}
+}
+
+/**
+ * Compare two filesystem paths respecting symlinks/8.3 paths and platform case sensitivity.
  * @param {string} left
  * @param {string} right
  * @returns {boolean}
  */
-function sameResolvedPath(left, right) {
-	const a = path.resolve(left);
-	const b = path.resolve(right);
+export function sameResolvedPath(left, right) {
+	const a = canonicalizePath(left);
+	const b = canonicalizePath(right);
 	return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
@@ -248,6 +267,8 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 	/** @type {Buffer} */
 	let buffer = Buffer.alloc(0);
 	let stderr = "";
+	let shuttingDown = false;
+	let closedFlag = false;
 	/** @type {Error | undefined} */
 	let fatalError;
 	/** @type {Map<number, { resolve: (message: Record<string, unknown>) => void; reject: (error: Error) => void }>} */
@@ -265,12 +286,22 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 		}
 	}
 
+	child.once("close", () => {
+		closedFlag = true;
+	});
+
 	child.on("error", (error) => {
 		failAllPending(new Error(`Failed to spawn tsserver (${tsserverPath}): ${error.message}`, { cause: error }));
 	});
 
+	child.stdin.on("error", (error) => {
+		if (!shuttingDown) {
+			failAllPending(new Error(`tsserver stdin error: ${error.message}`, { cause: error }));
+		}
+	});
+
 	child.on("exit", (code, signal) => {
-		if (pending.size > 0) {
+		if (!shuttingDown) {
 			failAllPending(
 				new Error(
 					`tsserver exited unexpectedly (code=${String(code)}, signal=${String(signal)}; stderr: ${stderr.trim()})`,
@@ -404,21 +435,24 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 			}
 		}
 	} finally {
-		const closed = new Promise((resolve) => {
-			if (child.exitCode !== null || child.signalCode !== null) {
-				resolve(undefined);
-				return;
+		shuttingDown = true;
+		if (!closedFlag && child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+			const closed = new Promise((resolve) => {
+				if (closedFlag || child.exitCode !== null || child.signalCode !== null) {
+					resolve(undefined);
+					return;
+				}
+				child.once("close", () => resolve(undefined));
+			});
+			try {
+				child.stdin.write(`${JSON.stringify({ seq: ++seq, type: "request", command: "exit" })}\n`);
+				child.stdin.end();
+			} catch {
+				// Ignore write errors if tsserver already exited.
 			}
-			child.once("close", () => resolve(undefined));
-		});
-		try {
-			child.stdin.write(`${JSON.stringify({ seq: ++seq, type: "request", command: "exit" })}\n`);
-			child.stdin.end();
-		} catch {
-			// Ignore write errors if tsserver already exited.
+			const killTimer = setTimeout(() => child.kill("SIGKILL"), 2000);
+			await closed;
+			clearTimeout(killTimer);
 		}
-		const killTimer = setTimeout(() => child.kill("SIGKILL"), 2000);
-		await closed;
-		clearTimeout(killTimer);
 	}
 }

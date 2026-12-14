@@ -116,21 +116,25 @@ await test("buildIndexDts emits ambient UI5 module declarations backed by #types
 
 await test("collectDeclarationModuleSpecifiers inspects TypeScript AST and ignores comments", () => {
 	const source = [
+		'/// <reference path="./triple-slash.d.ts" />',
 		'/** Example in JSDoc: import foo from "./not-a-real-import"; export * from "../also-comment"; */',
 		'// import "./line-comment";',
 		'import type { A } from "ui5/guard/router/types";',
 		'import "./side-effect";',
 		'export { B } from "../relative-reexport";',
 		'export type Inline = import("./inline-type-query").Secret;',
+		'declare module "ui5/guard/router/InternalAugment" {}',
 		'export const docText = "import x from \\"./string-literal\\"";',
 		"",
 	].join("\n");
 
 	assert.deepEqual(collectDeclarationModuleSpecifiers("sample.d.ts", source), [
+		"./triple-slash.d.ts",
 		"ui5/guard/router/types",
 		"./side-effect",
 		"../relative-reexport",
 		"./inline-type-query",
+		"ui5/guard/router/InternalAugment",
 	]);
 });
 

@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { verifyInstalledPackageMaps } from "./package-map-checks.mjs";
+import { verifyInstalledPackageMaps, verifyTsServerDefinitions } from "./package-map-checks.mjs";
 
 /**
  * Create a minimal valid installed package fixture (native UI5 build output at npm root) and return its root directory.
@@ -162,5 +162,91 @@ await test("verifyInstalledPackageMaps fails when a .d.ts.map sourceRoot is a Wi
 		assert.throws(() => verifyInstalledPackageMaps(root), /absolute path/);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+await test("verifyInstalledPackageMaps fails when a map source uses a drive-relative path, file:// URI, or directory target", () => {
+	const root = createValidPackageFixture();
+	try {
+		const mapPath = path.join(root, "resources", "ui5", "guard", "router", "Router.d.ts.map");
+		writeFileSync(
+			mapPath,
+			JSON.stringify({
+				version: 3,
+				file: "Router.d.ts",
+				sourceRoot: "",
+				sources: ["C:Router.ts"],
+				names: [],
+				mappings: ";AAAA",
+			}),
+		);
+		assert.throws(() => verifyInstalledPackageMaps(root), /absolute path/);
+
+		writeFileSync(
+			mapPath,
+			JSON.stringify({
+				version: 3,
+				file: "Router.d.ts",
+				sourceRoot: "",
+				sources: ["file:///repo/Router.ts"],
+				names: [],
+				mappings: ";AAAA",
+			}),
+		);
+		assert.throws(() => verifyInstalledPackageMaps(root), /absolute path/);
+
+		writeFileSync(
+			mapPath,
+			JSON.stringify({
+				version: 3,
+				file: "Router.d.ts",
+				sourceRoot: "",
+				sources: ["../../../../src"],
+				names: [],
+				mappings: ";AAAA",
+			}),
+		);
+		assert.throws(() => verifyInstalledPackageMaps(root), /target is not a file/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+await test("verifyTsServerDefinitions rejects immediately on unexpected child exit and malformed JSON frames", async () => {
+	const tempDir = mkdtempSync(path.join(os.tmpdir(), "tsserver-err-"));
+	try {
+		const consumerFile = path.join(tempDir, "consumer.ts");
+		writeFileSync(consumerFile, "export const x = 1;\n");
+
+		const exitScript = path.join(tempDir, "fake-exit.cjs");
+		writeFileSync(exitScript, "process.stderr.write('boom'); process.exit(2);\n");
+		await assert.rejects(
+			() =>
+				verifyTsServerDefinitions({
+					consumerDir: tempDir,
+					consumerFile,
+					tsserverPath: exitScript,
+					checks: [],
+				}),
+			/exited unexpectedly/,
+		);
+
+		const badJsonScript = path.join(tempDir, "fake-bad-json.cjs");
+		writeFileSync(
+			badJsonScript,
+			"const body = '{not-json'; process.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\\r\\n\\r\\n${body}`);\n",
+		);
+		await assert.rejects(
+			() =>
+				verifyTsServerDefinitions({
+					consumerDir: tempDir,
+					consumerFile,
+					tsserverPath: badJsonScript,
+					checks: [],
+				}),
+			/malformed JSON frame/,
+		);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
