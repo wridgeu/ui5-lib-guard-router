@@ -116,10 +116,10 @@ function getFreePort() {
 function parseAmbientIndexDeclarations(filePath, content) {
 	using api = new API();
 	using parsed = api.createSourceFile(filePath, content);
-	const sourceFile = parsed.sourceFile;
+
 	/** @type {Map<string, string[]>} */
 	const declared = new Map();
-	for (const statement of sourceFile.statements) {
+	for (const statement of parsed.sourceFile.statements) {
 		if (
 			ts.isModuleDeclaration(statement) &&
 			ts.isStringLiteral(statement.name) &&
@@ -144,11 +144,11 @@ function parseAmbientIndexDeclarations(filePath, content) {
 }
 
 /**
- * Find 1-based line and offset of a substring inside source text.
+ * Locate the symbol in the zero-based coordinates used by LSP.
  * @param {string} content
  * @param {string} lineAnchor
  * @param {string} symbol
- * @returns {{ line: number; offset: number }}
+ * @returns {{ line: number; character: number }}
  */
 function locateSymbol(content, lineAnchor, symbol) {
 	const lines = content.split("\n");
@@ -160,12 +160,11 @@ function locateSymbol(content, lineAnchor, symbol) {
 	if (symbolIndex === -1) {
 		throw new Error(`Could not find symbol "${symbol}" on line "${lines[lineIndex]}"`);
 	}
-	return { line: lineIndex + 1, offset: symbolIndex + 1 };
+	return { line: lineIndex, character: symbolIndex };
 }
 
 /**
- * Run TypeScript typechecking, map portability validation, independent repacking, and TypeScript LSP Go-to-Definition checks
- * against an isolated tarball install of the native UI5 build output.
+ * Check types, source maps, repacking and Go to Definition in an isolated tarball install.
  * @param {{ tempDir: string; tarballPath: string; nativeManifestBytes: Buffer; npmCommand: string; npmBaseArgs: string[] }} context
  */
 async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBytes, npmCommand, npmBaseArgs }) {
@@ -500,104 +499,98 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		);
 	}
 
-	// Verify real TypeScript LSP Go to Definition lands on exact declarations in installed original sources.
 	const installedSrcDir = path.join(installedPkgDir, "src");
 	const definitionChecks = [
 		{
 			label: "Router class",
-			...locateSymbol(consumerContent, "void Router;", "Router"),
+			position: locateSymbol(consumerContent, "void Router;", "Router"),
 			expectedFile: path.join(installedSrcDir, "Router.ts"),
 			expectedLineIncludes: "export default class Router",
 		},
 		{
 			label: "Router#addRouteGuard",
-			...locateSymbol(consumerContent, 'routerInstance.addRouteGuard("home"', "addRouteGuard"),
+			position: locateSymbol(consumerContent, 'routerInstance.addRouteGuard("home"', "addRouteGuard"),
 			expectedFile: path.join(installedSrcDir, "Router.ts"),
 			expectedLineIncludes: "addRouteGuard(routeName: string",
 		},
 		{
 			label: "Router#navigationSettled",
-			...locateSymbol(consumerContent, "void routerInstance.navigationSettled();", "navigationSettled"),
+			position: locateSymbol(consumerContent, "void routerInstance.navigationSettled();", "navigationSettled"),
 			expectedFile: path.join(installedSrcDir, "Router.ts"),
 			expectedLineIncludes: "navigationSettled(): Promise<NavigationResult>",
 		},
 		{
 			label: "NavigationOutcome value",
-			...locateSymbol(consumerContent, "void NavigationOutcome;", "NavigationOutcome"),
+			position: locateSymbol(consumerContent, "void NavigationOutcome;", "NavigationOutcome"),
 			expectedFile: path.join(installedSrcDir, "NavigationOutcome.ts"),
 			expectedLineIncludes: "const NavigationOutcome:",
 		},
 		{
 			label: "NavigationOutcome.Committed member",
-			...locateSymbol(consumerContent, "status: NavigationOutcome.Committed", "Committed"),
+			position: locateSymbol(consumerContent, "status: NavigationOutcome.Committed", "Committed"),
 			expectedFile: path.join(installedSrcDir, "NavigationOutcome.ts"),
 			expectedLineIncludes: 'readonly Committed: "committed";',
 		},
 		{
 			label: "library module",
-			...locateSymbol(consumerContent, "void library;", "library"),
+			position: locateSymbol(consumerContent, "void library;", "library"),
 			expectedFile: path.join(installedSrcDir, "library.ts"),
 			expectedLineIncludes: "const library = Lib.init",
 		},
 		{
 			label: "GuardRouter interface",
-			...locateSymbol(consumerContent, "const router: GuardRouter =", "GuardRouter"),
+			position: locateSymbol(consumerContent, "const router: GuardRouter =", "GuardRouter"),
 			expectedFile: path.join(installedSrcDir, "types.ts"),
 			expectedLineIncludes: "export interface GuardRouter extends MobileRouter",
 		},
 		{
 			label: "GuardRouter#addRouteGuard",
-			...locateSymbol(consumerContent, 'router.addRouteGuard("home"', "addRouteGuard"),
+			position: locateSymbol(consumerContent, 'router.addRouteGuard("home"', "addRouteGuard"),
 			expectedFile: path.join(installedSrcDir, "types.ts"),
 			expectedLineIncludes: "addRouteGuard(routeName: string",
 		},
 		{
 			label: "GuardRouter#navigationSettled",
-			...locateSymbol(consumerContent, "void router.navigationSettled();", "navigationSettled"),
+			position: locateSymbol(consumerContent, "void router.navigationSettled();", "navigationSettled"),
 			expectedFile: path.join(installedSrcDir, "types.ts"),
 			expectedLineIncludes: "navigationSettled(): Promise<NavigationResult>",
 		},
 		{
 			label: "GuardContext interface",
-			...locateSymbol(consumerContent, "declare const context: GuardContext;", "GuardContext"),
+			position: locateSymbol(consumerContent, "declare const context: GuardContext;", "GuardContext"),
 			expectedFile: path.join(installedSrcDir, "types.ts"),
 			expectedLineIncludes: "export interface GuardContext",
 		},
 		{
 			label: "GuardRedirect interface",
-			...locateSymbol(consumerContent, "const redirect: GuardRedirect =", "GuardRedirect"),
+			position: locateSymbol(consumerContent, "const redirect: GuardRedirect =", "GuardRedirect"),
 			expectedFile: path.join(installedSrcDir, "types.ts"),
 			expectedLineIncludes: "export interface GuardRedirect",
 		},
 		{
 			label: "NavigationResult interface",
-			...locateSymbol(consumerContent, "const settlement: NavigationResult =", "NavigationResult"),
+			position: locateSymbol(consumerContent, "const settlement: NavigationResult =", "NavigationResult"),
 			expectedFile: path.join(installedSrcDir, "types.ts"),
 			expectedLineIncludes: "export interface NavigationResult",
 		},
 		{
 			label: "GuardFn type",
-			...locateSymbol(consumerContent, "const enterGuard: GuardFn =", "GuardFn"),
+			position: locateSymbol(consumerContent, "const enterGuard: GuardFn =", "GuardFn"),
 			expectedFile: path.join(installedSrcDir, "types.ts"),
 			expectedLineIncludes: "export type GuardFn =",
 		},
 		{
 			label: "RouteGuardConfig interface",
-			...locateSymbol(consumerContent, "const config: RouteGuardConfig =", "RouteGuardConfig"),
+			position: locateSymbol(consumerContent, "const config: RouteGuardConfig =", "RouteGuardConfig"),
 			expectedFile: path.join(installedSrcDir, "types.ts"),
 			expectedLineIncludes: "export interface RouteGuardConfig",
 		},
 	];
 
-	await verifyLspDefinitions({
-		consumerDir: tsDir,
-		consumerFile,
-		tscBin,
-		checks: definitionChecks,
-	});
+	const consumer = { consumerDir: tsDir, consumerFile, tscBin };
+	await verifyLspDefinitions({ ...consumer, checks: definitionChecks });
 
-	// Negative regression check: deliberately break Router.d.ts.map by going one directory too far up
-	// and verify both map validation and TypeScript LSP Go to Definition detect the failure.
+	// Point the map outside the package. Both checks must reject it.
 	const routerMapPath = path.join(installedPkgDir, "resources", "ui5", "guard", "router", "Router.d.ts.map");
 	/** @type {unknown} */
 	const routerMap = JSON.parse(await readFile(routerMapPath, "utf8"));
@@ -607,23 +600,9 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 	routerMap.sources = [`../${routerMap.sources[0]}`];
 	await writeFile(routerMapPath, `${JSON.stringify(routerMap)}\n`);
 
-	let mapCheckFailed = false;
-	try {
-		verifyInstalledPackageMaps(installedPkgDir);
-	} catch {
-		mapCheckFailed = true;
-	}
-	if (!mapCheckFailed) {
-		throw new Error("Negative regression check failed: verifyInstalledPackageMaps did not reject broken map");
-	}
-
+	assert.throws(() => verifyInstalledPackageMaps(installedPkgDir), /escapes installed package root/);
 	await assert.rejects(
-		verifyLspDefinitions({
-			consumerDir: tsDir,
-			consumerFile,
-			tscBin,
-			checks: [definitionChecks[0]],
-		}),
+		verifyLspDefinitions({ ...consumer, checks: [definitionChecks[0]] }),
 		/Go to Definition failed for Router class/,
 	);
 }

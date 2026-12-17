@@ -11,6 +11,7 @@ export default {
 	// Babel transpiles without type checks, so no @ts-nocheck headers (which inPlace would write repo-wide).
 	disableTypeChecks: false,
 	checkers: ["typescript"],
+	// For removal instructions see CONTRIBUTING.md#temporary-typescript-checker-for-stryker.
 	plugins: ["./scripts/mutation-checker.mjs"],
 	reporters: ["clear-text", "progress", "html", "json"],
 	// Each worker runs its own wdio + headless Chrome (about 0.9 GB, peaks near 1.7 GB); a core-based

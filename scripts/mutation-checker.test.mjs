@@ -1,29 +1,32 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createChecker } from "./mutation-checker.mjs";
 
 await test("mutation checking reports invalid replacements without changing the next check", async () => {
-	const fileName = "packages/lib/src/NavigationOutcome.ts";
-	const lines = readFileSync(fileName, "utf8").split("\n");
-	const line = lines.findIndex((text) => text.trim().startsWith("Committed:"));
-	const value = '"committed"';
-	const column = lines[line].indexOf(value);
-	const location = { start: { line, column }, end: { line, column: column + value.length } };
+	const start = { line: 0, column: 0 };
+	const location = { start, end: start };
 	const checker = createChecker();
 	try {
 		await checker.init();
-		const results = await checker.check(
-			["false", value].map((replacement, index) => ({
-				id: String(index),
-				fileName,
+		const results = await checker.check([
+			{
+				id: "invalid",
+				fileName: "packages/lib/src/NavigationOutcome.ts",
 				location,
-				replacement,
-				mutatorName: "StringLiteral",
-			})),
-		);
-		assert.equal(results[0].status, "compileError");
-		assert.equal(results[1].status, "passed");
+				replacement: "export const probe: number = false;\n",
+				mutatorName: "BooleanLiteral",
+			},
+			{
+				id: "valid",
+				fileName: "packages/lib/src/Router.ts",
+				location,
+				replacement: "export const probe: number = 1;\n",
+				mutatorName: "NumberLiteral",
+			},
+		]);
+		assert.equal(results.invalid.status, "compileError");
+		assert.match(results.invalid.reason, /NavigationOutcome\.ts.*TS2322/);
+		assert.equal(results.valid.status, "passed");
 	} finally {
 		checker.dispose();
 	}

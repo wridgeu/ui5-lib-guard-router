@@ -1,4 +1,3 @@
-// Durable source-map, declaration-map, and LSP Go-to-Definition checks for an installed package.
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
@@ -9,8 +8,7 @@ import { isPlainObject } from "./upstream-parity-manifest-utils.mjs";
 /**
  * @typedef {{
  *   label: string;
- *   line: number;
- *   offset: number;
+ *   position: { line: number; character: number };
  *   expectedFile: string;
  *   expectedLineIncludes: string;
  * }} DefinitionCheck
@@ -341,7 +339,8 @@ export async function verifyLspDefinitions({ consumerDir, consumerFile, tscBin, 
 				failAllPending(new Error(`LSP emitted malformed JSON frame: ${errMsg}`, { cause: error }));
 				return;
 			}
-			if (isPlainObject(message) && typeof message.method === "string" && message.id !== undefined) {
+			if (!isPlainObject(message) || message.id === undefined) continue;
+			if (typeof message.method === "string") {
 				const { id, method, params } = message;
 				if (method === "client/registerCapability" || method === "client/unregisterCapability") {
 					writeMessage({ id, result: null });
@@ -356,7 +355,7 @@ export async function verifyLspDefinitions({ consumerDir, consumerFile, tscBin, 
 				}
 				continue;
 			}
-			if (isPlainObject(message) && typeof message.id === "number") {
+			if (typeof message.id === "number") {
 				const waiter = pending.get(message.id);
 				if (waiter) {
 					pending.delete(message.id);
@@ -393,22 +392,16 @@ export async function verifyLspDefinitions({ consumerDir, consumerFile, tscBin, 
 					reject(error);
 				},
 			});
-			send(command, args, requestSeq);
+			writeMessage({ id: requestSeq, method: command, params: args });
 		});
 	}
 
-	/** @param {string} method
-	 * @param {Record<string, unknown>} [params]
-	 * @param {number} [id]
-	 */
-	function send(method, params, id) {
-		writeMessage({ id, method, params });
-	}
-	/** @param {Record<string,unknown>} message */
+	/** @param {Record<string, unknown>} message */
 	function writeMessage(message) {
 		const body = JSON.stringify({ jsonrpc: "2.0", ...message });
-		child.stdin.write("Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body);
+		child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
 	}
+
 	try {
 		const uri = pathToFileURL(consumerFile).href;
 		await sendRequest("initialize", {
@@ -416,14 +409,17 @@ export async function verifyLspDefinitions({ consumerDir, consumerFile, tscBin, 
 			rootUri: pathToFileURL(consumerDir).href,
 			capabilities: {},
 		});
-		send("initialized", {});
-		send("textDocument/didOpen", {
-			textDocument: { uri, languageId: "typescript", version: 1, text: readFileSync(consumerFile, "utf8") },
+		writeMessage({ method: "initialized", params: {} });
+		writeMessage({
+			method: "textDocument/didOpen",
+			params: {
+				textDocument: { uri, languageId: "typescript", version: 1, text: readFileSync(consumerFile, "utf8") },
+			},
 		});
 		for (const check of checks) {
 			const { result } = await sendRequest("textDocument/definition", {
 				textDocument: { uri },
-				position: { line: check.line - 1, character: check.offset - 1 },
+				position: check.position,
 			});
 			const definitions = (Array.isArray(result) ? result : [result]).flatMap((entry) => {
 				if (
@@ -432,37 +428,32 @@ export async function verifyLspDefinitions({ consumerDir, consumerFile, tscBin, 
 					!isPlainObject(entry.range) ||
 					!isPlainObject(entry.range.start) ||
 					typeof entry.range.start.line !== "number"
-				)
+				) {
 					return [];
-				return [{ file: fileURLToPath(entry.uri), line: entry.range.start.line + 1 }];
-			});
-			const expectedAbs = path.resolve(check.expectedFile);
-			const matched = definitions.some((entry) => {
-				if (!sameResolvedPath(entry.file, expectedAbs)) return false;
-				try {
-					const targetLines = readFileSync(entry.file, "utf8").split(/\r?\n/);
-					const lineText = targetLines[entry.line - 1] ?? "";
-					return lineText.includes(check.expectedLineIncludes);
-				} catch {
-					return false;
 				}
+				const file = fileURLToPath(entry.uri);
+				const line = entry.range.start.line;
+				let text;
+				try {
+					text = readFileSync(file, "utf8").split(/\r?\n/)[line];
+				} catch {
+					// A broken declaration map can point to a missing source.
+				}
+				return [{ file, line, text }];
 			});
-
+			const matched = definitions.some(
+				({ file, text }) =>
+					sameResolvedPath(file, check.expectedFile) && text?.includes(check.expectedLineIncludes),
+			);
 			if (!matched) {
 				const actualSummary = definitions
-					.map((entry) => {
-						const lineNum = entry.line;
-						let targetLine = "<unreadable>";
-						try {
-							targetLine = (readFileSync(entry.file, "utf8").split(/\r?\n/)[lineNum - 1] ?? "").trim();
-						} catch {
-							// Keep fallback label when LSP points to a missing path.
-						}
-						return `${path.relative(consumerDir, entry.file).replaceAll("\\", "/")}:${lineNum} -> ${targetLine}`;
-					})
+					.map(
+						({ file, line, text }) =>
+							`${path.relative(consumerDir, file).replaceAll("\\", "/")}:${line + 1} -> ${text?.trim() ?? "<unreadable>"}`,
+					)
 					.join("; ");
 				throw new Error(
-					`Go to Definition failed for ${check.label}: expected ${path.relative(consumerDir, expectedAbs).replaceAll("\\", "/")} containing "${check.expectedLineIncludes}", got [${actualSummary}]`,
+					`Go to Definition failed for ${check.label}: expected ${path.relative(consumerDir, check.expectedFile).replaceAll("\\", "/")} containing "${check.expectedLineIncludes}", got [${actualSummary}]`,
 				);
 			}
 		}
@@ -478,7 +469,7 @@ export async function verifyLspDefinitions({ consumerDir, consumerFile, tscBin, 
 				child.once("close", () => resolve(undefined));
 			});
 			try {
-				send("exit");
+				writeMessage({ method: "exit" });
 				child.stdin.end();
 			} catch {
 				// Ignore write errors if LSP already exited.

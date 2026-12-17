@@ -13,7 +13,6 @@ export const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
 export function sourceNames(source) {
 	using api = new API();
 	using parsed = api.createSourceFile("source.ts", source);
-	const file = parsed.sourceFile;
 	/** @type {string[]} */
 	const names = [];
 	/** @param {ts.Node} node */
@@ -23,6 +22,6 @@ export function sourceNames(source) {
 		if (children.length === 0) names.push(...(node.getText().match(IDENTIFIER) ?? []));
 		for (const child of children) visit(child);
 	};
-	visit(file);
+	visit(parsed.sourceFile);
 	return names;
 }

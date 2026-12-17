@@ -3,8 +3,6 @@ import { CheckStatus } from "@stryker-mutator/api/check";
 import { declareFactoryPlugin, PluginKind } from "@stryker-mutator/api/plugin";
 import { API, formatDiagnostics } from "typescript/sync";
 
-// Stryker 10's built-in TypeScript checker still needs the legacy compiler API.
-// Keep the original project in memory and type-check each mutation in isolation.
 /** @param {import("typescript/sync").Snapshot} snapshot */
 function diagnostics(snapshot) {
 	const { program } = snapshot.getProjects()[0];
@@ -20,6 +18,7 @@ function diagnostics(snapshot) {
 export function createChecker() {
 	const api = new API();
 	const snapshot = api.createSnapshot({ openProjects: [path.resolve("packages/lib/tsconfig.json")] });
+	const { program } = snapshot.getProjects()[0];
 	return {
 		async init() {
 			const errors = diagnostics(snapshot);
@@ -29,15 +28,11 @@ export function createChecker() {
 		async check(mutants) {
 			/** @type {Record<string, import("@stryker-mutator/api/check").CheckResult>} */
 			const results = {};
-			for (const {
-				id,
-				fileName,
-				location: { start, end },
-				replacement,
-			} of mutants) {
+			for (const { id, fileName, location, replacement } of mutants) {
+				const { start, end } = location;
 				const file = path.resolve(fileName);
-				const source = snapshot.getProjects()[0].program.getSourceFile(file);
-				if (!source) throw new Error("Mutation outside library project: " + file);
+				const source = program.getSourceFile(file);
+				if (!source) throw new Error(`Mutation outside library project: ${file}`);
 				const from = source.getPositionOfLineAndCharacter(start.line, start.column);
 				const to = source.getPositionOfLineAndCharacter(end.line, end.column);
 				const text = source.text.slice(0, from) + replacement + source.text.slice(to);
@@ -56,4 +51,5 @@ export function createChecker() {
 		},
 	};
 }
+
 export const strykerPlugins = [declareFactoryPlugin(PluginKind.Checker, "typescript", createChecker)];
