@@ -41,7 +41,9 @@ npm run test:mutation # Stryker mutation testing of packages/lib, one file at a 
 
 Each test command starts and stops its own server on its own port, so the lanes can run side by side.
 
-`test:mutation` runs Stryker once per source file, each against a fresh server. Pass files or line ranges to narrow it: `npm run test:mutation -- packages/lib/src/Router.ts:200-400`. Results are kept per file in `reports/mutation/incremental/`, so a repeated run tests only new or changed mutants. Any change under `packages/lib/test/` discards them, and so does `--force`. Stryker edits the sources in place: if a run is interrupted, copy the files from `.stryker-tmp/backup-*/` back over `packages/lib/src` and delete `.stryker-tmp` (the script refuses to start until you do).
+The workspace uses TypeScript 7.1 for type checking, source analysis, and declaration emit. The package smoke test runs the isolated consumer’s `tsc --lsp --stdio` to check Go to Definition against the installed sources.
+
+`test:mutation` runs Stryker once per source file, each against a fresh server. The local checker in `scripts/mutation-checker.mjs` applies each replacement to a temporary TypeScript snapshot because Stryker 10’s TypeScript checker requires the legacy compiler API. Pass files or line ranges to narrow it: `npm run test:mutation -- packages/lib/src/Router.ts:200-400`. Results are kept per file in `reports/mutation/incremental/`, so a repeated run tests only new or changed mutants. Any change under `packages/lib/test/` discards them, and so does `--force`. Stryker edits the sources in place: if a run is interrupted, copy the files from `.stryker-tmp/backup-*/` back over `packages/lib/src` and delete `.stryker-tmp` (the script refuses to start until you do).
 
 ### Test conventions
 
@@ -90,7 +92,7 @@ npm run test:tooling # node --test for the scripts in scripts/ (*.test.mjs)
 npm run check        # all of the above (fmt:check + lint + typecheck + check:layout + check:diagrams + test:tooling)
 npm run fmt          # auto-format all files
 npm run lint:fix     # auto-fix lint issues
-npm run pack:smoke   # install the packed tarball in isolated TS + JS UI5 consumers and verify tsc, tsserver Go to Definition, source maps, ui5 serve/build/self-contained, and live workspace sources
+npm run pack:smoke   # install the packed tarball in isolated TS + JS UI5 consumers and verify tsc, TypeScript 7.1 LSP Go to Definition, source maps, ui5 serve/build/self-contained, and live workspace sources
 npm run pack:check   # dry-run pack + isolated consumer smoke suite
 npm run release:plan # preview the next release-please version/PR locally
 npm run commitlint   # validate the latest commit message locally

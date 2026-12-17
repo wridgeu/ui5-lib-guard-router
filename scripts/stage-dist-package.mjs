@@ -20,7 +20,8 @@ import {
 } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { API, formatDiagnostics, ModuleKind, ModuleResolutionKind } from "typescript/sync";
 import { isPlainObject } from "./upstream-parity-manifest-utils.mjs";
 
 const METADATA_FIELDS = [
@@ -185,7 +186,9 @@ function pruneDeclarationFiles(rootDir, currentDir, allowedNames) {
  * @returns {string[]}
  */
 export function collectDeclarationModuleSpecifiers(filePath, sourceText) {
-	const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+	using api = new API();
+	using parsed = api.createSourceFile(filePath, sourceText);
+	const sourceFile = parsed.sourceFile;
 	/** @type {string[]} */
 	const specifiers = [];
 
@@ -222,7 +225,7 @@ export function collectDeclarationModuleSpecifiers(filePath, sourceText) {
 		) {
 			specifiers.push(node.arguments[0].text);
 		}
-		ts.forEachChild(node, visit);
+		node.forEachChild(visit);
 	}
 
 	visit(sourceFile);
@@ -236,24 +239,6 @@ export function collectDeclarationModuleSpecifiers(filePath, sourceText) {
  */
 function isRelativeSpecifier(specifier) {
 	return specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../");
-}
-
-/**
- * Format TypeScript diagnostics into a concise human-readable error message.
- * @param {readonly ts.Diagnostic[]} diagnostics
- * @returns {string}
- */
-function formatDiagnostics(diagnostics) {
-	return diagnostics
-		.map((diagnostic) => {
-			const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
-			if (!diagnostic.file || diagnostic.start === undefined) {
-				return message;
-			}
-			const { line, character } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start);
-			return `${diagnostic.file.fileName}(${line + 1},${character + 1}): TS${diagnostic.code}: ${message}`;
-		})
-		.join("\n");
 }
 
 /**
@@ -276,11 +261,11 @@ export function emitPublicDeclarations({ distDir, rootFiles, publicModules = PUB
 	pruneDeclarationFiles(distResourcesDir, distResourcesDir, undefined);
 
 	const repoNodeModules = path.resolve(import.meta.dirname, "..", "node_modules");
-	/** @type {ts.CompilerOptions} */
+	using api = new API();
 	const compilerOptions = {
 		target: ts.ScriptTarget.ES2023,
-		module: ts.ModuleKind.ES2022,
-		moduleResolution: ts.ModuleResolutionKind.Bundler,
+		module: ModuleKind.ES2022,
+		moduleResolution: ModuleResolutionKind.Bundler,
 		strict: true,
 		strictNullChecks: true,
 		strictPropertyInitialization: false,
@@ -300,14 +285,20 @@ export function emitPublicDeclarations({ distDir, rootFiles, publicModules = PUB
 		typeRoots: [path.join(repoNodeModules, "@types"), repoNodeModules],
 	};
 
-	const program = ts.createProgram(rootFiles, compilerOptions);
+	using program = api.createProgram(rootFiles, compilerOptions);
 	const emitResult = program.emit();
-	const diagnostics = [...ts.getPreEmitDiagnostics(program), ...emitResult.diagnostics];
+	const diagnostics = [
+		...program.getProgramDiagnostics(),
+		...program.getGlobalDiagnostics(),
+		...program.getSyntacticDiagnostics(),
+		...program.getSemanticDiagnostics(),
+		...emitResult.diagnostics,
+	];
 	if (diagnostics.length > 0 || emitResult.emitSkipped) {
-		throw new Error(`TypeScript declaration emit failed:\n${formatDiagnostics(diagnostics)}`);
+		throw new Error(`TypeScript declaration emit failed:\n${formatDiagnostics(diagnostics, api)}`);
 	}
 
-	const checker = program.getTypeChecker();
+	const checker = program.getProject().checker;
 	const allowedNames = new Set(publicModules);
 	pruneDeclarationFiles(distResourcesDir, distResourcesDir, allowedNames);
 
@@ -329,7 +320,7 @@ export function emitPublicDeclarations({ distDir, rootFiles, publicModules = PUB
 		}
 		const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
 		const exports = moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : [];
-		const hasDefaultExport = exports.some((symbol) => symbol.getName() === "default");
+		const hasDefaultExport = exports.some((symbol) => symbol.name === "default");
 		exportInfos.push({ name: moduleName, hasDefaultExport });
 
 		const dtsText = readFileSync(dtsPath, "utf8");

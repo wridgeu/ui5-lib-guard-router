@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { verifyInstalledPackageMaps, verifyTsServerDefinitions } from "./package-map-checks.mjs";
+import { verifyInstalledPackageMaps, verifyLspDefinitions } from "./package-map-checks.mjs";
 
 /**
  * Create a minimal valid installed package fixture (native UI5 build output at npm root) and return its root directory.
@@ -212,8 +212,8 @@ await test("verifyInstalledPackageMaps fails when a map source uses a drive-rela
 	}
 });
 
-await test("verifyTsServerDefinitions rejects immediately on unexpected child exit and malformed JSON frames", async () => {
-	const tempDir = mkdtempSync(path.join(os.tmpdir(), "tsserver-err-"));
+await test("verifyLspDefinitions rejects immediately on unexpected child exit and malformed JSON frames", async () => {
+	const tempDir = mkdtempSync(path.join(os.tmpdir(), "LSP-err-"));
 	try {
 		const consumerFile = path.join(tempDir, "consumer.ts");
 		writeFileSync(consumerFile, "export const x = 1;\n");
@@ -222,10 +222,10 @@ await test("verifyTsServerDefinitions rejects immediately on unexpected child ex
 		writeFileSync(exitScript, "process.stderr.write('boom'); process.exit(2);\n");
 		await assert.rejects(
 			() =>
-				verifyTsServerDefinitions({
+				verifyLspDefinitions({
 					consumerDir: tempDir,
 					consumerFile,
-					tsserverPath: exitScript,
+					tscBin: exitScript,
 					checks: [],
 				}),
 			/exited unexpectedly/,
@@ -238,10 +238,10 @@ await test("verifyTsServerDefinitions rejects immediately on unexpected child ex
 		);
 		await assert.rejects(
 			() =>
-				verifyTsServerDefinitions({
+				verifyLspDefinitions({
 					consumerDir: tempDir,
 					consumerFile,
-					tsserverPath: badJsonScript,
+					tscBin: badJsonScript,
 					checks: [],
 				}),
 			/malformed JSON frame/,

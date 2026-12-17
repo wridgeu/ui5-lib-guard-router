@@ -1,15 +1,16 @@
+import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import rootPackage from "../package.json" with { type: "json" };
 import { npmArgs } from "./npm-command.mjs";
-import { sameResolvedPath, verifyInstalledPackageMaps, verifyTsServerDefinitions } from "./package-map-checks.mjs";
+import { sameResolvedPath, verifyInstalledPackageMaps, verifyLspDefinitions } from "./package-map-checks.mjs";
 import { isPlainObject } from "./upstream-parity-manifest-utils.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -106,93 +107,6 @@ function getFreePort() {
 }
 
 /**
- * Resolve the first matching module path from an isolated consumer project.
- * @param {string} consumerDir
- * @param {string[]} candidates
- * @param {string} label
- * @returns {string}
- */
-function resolveConsumerModule(consumerDir, candidates, label) {
-	const consumerRequire = createRequire(path.join(consumerDir, "package.json"));
-	for (const candidate of candidates) {
-		try {
-			return consumerRequire.resolve(candidate);
-		} catch {
-			// Try next candidate.
-		}
-	}
-	throw new Error(`Could not locate ${label} in ${consumerDir}`);
-}
-
-/**
- * Resolve `tsserver.js` from an isolated consumer project's installed TypeScript package,
- * supporting both hoisted and nested `@typescript/old` layouts.
- * @param {string} consumerDir
- * @returns {string}
- */
-function resolveConsumerTsServer(consumerDir) {
-	try {
-		return resolveConsumerModule(
-			consumerDir,
-			["typescript/lib/tsserver.js", "@typescript/old/lib/tsserver.js"],
-			"tsserver.js",
-		);
-	} catch {
-		const consumerRequire = createRequire(path.join(consumerDir, "package.json"));
-		const tsPkgRequire = createRequire(consumerRequire.resolve("typescript/package.json"));
-		return tsPkgRequire.resolve("@typescript/old/lib/tsserver.js");
-	}
-}
-
-/**
- * Resolve a CLI binary declared in an installed package's `package.json` `bin` field.
- * Works even when the package restricts subpath imports via `exports` (as `@typescript/native` does).
- * @param {string} consumerDir
- * @param {string} packageName
- * @param {string[]} binNames
- * @returns {string}
- */
-function resolveConsumerPackageBin(consumerDir, packageName, binNames) {
-	const consumerRequire = createRequire(path.join(consumerDir, "package.json"));
-	const pkgJsonPath = consumerRequire.resolve(`${packageName}/package.json`);
-	/** @type {unknown} */
-	const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
-	if (!isPlainObject(pkgJson)) {
-		throw new Error(`Invalid package.json at ${pkgJsonPath}`);
-	}
-	const bin = pkgJson.bin;
-	if (typeof bin === "string") {
-		return path.resolve(path.dirname(pkgJsonPath), bin);
-	}
-	if (isPlainObject(bin)) {
-		for (const name of binNames) {
-			if (typeof bin[name] === "string") {
-				return path.resolve(path.dirname(pkgJsonPath), bin[name]);
-			}
-		}
-	}
-	throw new Error(`Could not locate bin (${binNames.join(", ")}) for ${packageName} in ${consumerDir}`);
-}
-
-/**
- * Resolve the TypeScript 6 compiler CLI from an isolated consumer project.
- * @param {string} consumerDir
- * @returns {string}
- */
-function resolveConsumerTsc6(consumerDir) {
-	return resolveConsumerPackageBin(consumerDir, "typescript", ["tsc", "tsc6"]);
-}
-
-/**
- * Resolve the TypeScript 7 (`@typescript/native`) compiler CLI from an isolated consumer project.
- * @param {string} consumerDir
- * @returns {string}
- */
-function resolveConsumerTsc7(consumerDir) {
-	return resolveConsumerPackageBin(consumerDir, "@typescript/native", ["tsc"]);
-}
-
-/**
  * Parse `index.d.ts` with the TypeScript AST and return its declared ambient module names
  * and the `#types/*` specifiers each module re-exports from.
  * @param {string} filePath
@@ -200,7 +114,9 @@ function resolveConsumerTsc7(consumerDir) {
  * @returns {Map<string, string[]>}
  */
 function parseAmbientIndexDeclarations(filePath, content) {
-	const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+	using api = new API();
+	using parsed = api.createSourceFile(filePath, content);
+	const sourceFile = parsed.sourceFile;
 	/** @type {Map<string, string[]>} */
 	const declared = new Map();
 	for (const statement of sourceFile.statements) {
@@ -248,7 +164,7 @@ function locateSymbol(content, lineAnchor, symbol) {
 }
 
 /**
- * Run TypeScript typechecking, map portability validation, independent repacking, and tsserver Go-to-Definition checks
+ * Run TypeScript typechecking, map portability validation, independent repacking, and TypeScript LSP Go-to-Definition checks
  * against an isolated tarball install of the native UI5 build output.
  * @param {{ tempDir: string; tarballPath: string; nativeManifestBytes: Buffer; npmCommand: string; npmBaseArgs: string[] }} context
  */
@@ -366,7 +282,6 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 			tarballPath,
 			`@openui5/types@${rootPackage.devDependencies["@openui5/types"]}`,
 			`typescript@${rootPackage.devDependencies.typescript}`,
-			`@typescript/native@${rootPackage.devDependencies["@typescript/native"]}`,
 		],
 		{ cwd: tsDir },
 	);
@@ -506,9 +421,14 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		throw new Error(`Expected exactly 4 public .d.ts.map files, found ${mapSummary.dtsMapCount}`);
 	}
 
-	// Verify consumer TypeScript compilation with both TS 6 and TS 7 across Bundler, Node16, and NodeNext (skipLibCheck: false).
-	const consumerTsc6 = resolveConsumerTsc6(tsDir);
-	const consumerTsc7 = resolveConsumerTsc7(tsDir);
+	// Verify consumer TypeScript compilation across Bundler, Node16, and NodeNext (skipLibCheck: false).
+	const manifest = consumerRequire.resolve("typescript/package.json");
+	/** @type {unknown} */
+	const pkg = JSON.parse(await readFile(manifest, "utf8"));
+	if (!isPlainObject(pkg) || !isPlainObject(pkg.bin) || typeof pkg.bin.tsc !== "string") {
+		throw new Error("Missing tsc bin in " + manifest);
+	}
+	const tscBin = path.resolve(path.dirname(manifest), pkg.bin.tsc);
 	const tsConfigsToCheck = ["tsconfig.json"];
 	for (const mode of [
 		{ name: "node16", module: "Node16", moduleResolution: "Node16" },
@@ -534,10 +454,9 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		);
 		tsConfigsToCheck.push(modeConfigName);
 	}
-	for (const tscBin of [consumerTsc6, consumerTsc7]) {
-		for (const configName of tsConfigsToCheck) {
-			run(process.execPath, [tscBin, "--noEmit", "-p", configName], { cwd: tsDir });
-		}
+
+	for (const configName of tsConfigsToCheck) {
+		run(process.execPath, [tscBin, "--noEmit", "-p", configName], { cwd: tsDir });
 	}
 
 	// Verify internal modules are not exposed in the consumer type surface (must fail specifically with TS2307).
@@ -564,7 +483,7 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 	);
 	const internalImportResult = spawnSync(
 		process.execPath,
-		[consumerTsc6, "--noEmit", "-p", "tsconfig.internal-check.json"],
+		[tscBin, "--noEmit", "-p", "tsconfig.internal-check.json"],
 		{ cwd: tsDir, encoding: "utf8", shell: false },
 	);
 	if (internalImportResult.error) {
@@ -581,8 +500,7 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		);
 	}
 
-	// Verify real tsserver Go to Definition lands on exact declarations in installed original sources.
-	const tsserverPath = resolveConsumerTsServer(tsDir);
+	// Verify real TypeScript LSP Go to Definition lands on exact declarations in installed original sources.
 	const installedSrcDir = path.join(installedPkgDir, "src");
 	const definitionChecks = [
 		{
@@ -671,15 +589,15 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		},
 	];
 
-	await verifyTsServerDefinitions({
+	await verifyLspDefinitions({
 		consumerDir: tsDir,
 		consumerFile,
-		tsserverPath,
+		tscBin,
 		checks: definitionChecks,
 	});
 
 	// Negative regression check: deliberately break Router.d.ts.map by going one directory too far up
-	// and verify both map validation and tsserver Go to Definition detect the failure.
+	// and verify both map validation and TypeScript LSP Go to Definition detect the failure.
 	const routerMapPath = path.join(installedPkgDir, "resources", "ui5", "guard", "router", "Router.d.ts.map");
 	/** @type {unknown} */
 	const routerMap = JSON.parse(await readFile(routerMapPath, "utf8"));
@@ -699,20 +617,15 @@ async function verifyTypeScriptConsumer({ tempDir, tarballPath, nativeManifestBy
 		throw new Error("Negative regression check failed: verifyInstalledPackageMaps did not reject broken map");
 	}
 
-	let tsServerCheckFailed = false;
-	try {
-		await verifyTsServerDefinitions({
+	await assert.rejects(
+		verifyLspDefinitions({
 			consumerDir: tsDir,
 			consumerFile,
-			tsserverPath,
+			tscBin,
 			checks: [definitionChecks[0]],
-		});
-	} catch {
-		tsServerCheckFailed = true;
-	}
-	if (!tsServerCheckFailed) {
-		throw new Error("Negative regression check failed: verifyTsServerDefinitions did not reject broken map");
-	}
+		}),
+		/Go to Definition failed for Router class/,
+	);
 }
 
 /**

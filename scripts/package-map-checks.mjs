@@ -1,8 +1,9 @@
-// Durable source-map, declaration-map, and tsserver Go-to-Definition checks for an installed package.
+// Durable source-map, declaration-map, and LSP Go-to-Definition checks for an installed package.
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPlainObject } from "./upstream-parity-manifest-utils.mjs";
 
 /**
@@ -247,19 +248,19 @@ export function sameResolvedPath(left, right) {
 }
 
 /**
- * Exercise real `tsserver` `definitionAndBoundSpan` on a consumer file and verify that each check
+ * Exercise TypeScript LSP `textDocument/definition` on a consumer file and verify that each check
  * resolves to the expected original source file and declaration line inside the installed package.
  *
  * @param {{
  *   consumerDir: string;
  *   consumerFile: string;
- *   tsserverPath: string;
+ *   tscBin: string;
  *   checks: DefinitionCheck[];
  * }} options
  * @returns {Promise<void>}
  */
-export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tsserverPath, checks }) {
-	const child = spawn(process.execPath, [tsserverPath], {
+export async function verifyLspDefinitions({ consumerDir, consumerFile, tscBin, checks }) {
+	const child = spawn(process.execPath, [tscBin, "--lsp", "--stdio"], {
 		cwd: consumerDir,
 		stdio: ["pipe", "pipe", "pipe"],
 	});
@@ -291,12 +292,12 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 	});
 
 	child.on("error", (error) => {
-		failAllPending(new Error(`Failed to spawn tsserver (${tsserverPath}): ${error.message}`, { cause: error }));
+		failAllPending(new Error(`Failed to spawn LSP (${tscBin}): ${error.message}`, { cause: error }));
 	});
 
 	child.stdin.on("error", (error) => {
 		if (!shuttingDown) {
-			failAllPending(new Error(`tsserver stdin error: ${error.message}`, { cause: error }));
+			failAllPending(new Error(`LSP stdin error: ${error.message}`, { cause: error }));
 		}
 	});
 
@@ -304,7 +305,7 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 		if (!shuttingDown) {
 			failAllPending(
 				new Error(
-					`tsserver exited unexpectedly (code=${String(code)}, signal=${String(signal)}; stderr: ${stderr.trim()})`,
+					`LSP exited unexpectedly (code=${String(code)}, signal=${String(signal)}; stderr: ${stderr.trim()})`,
 				),
 			);
 		}
@@ -337,14 +338,30 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 				message = JSON.parse(bodyText);
 			} catch (error) {
 				const errMsg = error instanceof Error ? error.message : String(error);
-				failAllPending(new Error(`tsserver emitted malformed JSON frame: ${errMsg}`, { cause: error }));
+				failAllPending(new Error(`LSP emitted malformed JSON frame: ${errMsg}`, { cause: error }));
 				return;
 			}
-			if (isPlainObject(message) && message.type === "response" && typeof message.request_seq === "number") {
-				const waiter = pending.get(message.request_seq);
+			if (isPlainObject(message) && typeof message.method === "string" && message.id !== undefined) {
+				const { id, method, params } = message;
+				if (method === "client/registerCapability" || method === "client/unregisterCapability") {
+					writeMessage({ id, result: null });
+				} else if (
+					method === "workspace/configuration" &&
+					isPlainObject(params) &&
+					Array.isArray(params.items)
+				) {
+					writeMessage({ id, result: params.items.map(() => null) });
+				} else {
+					writeMessage({ id, error: { code: -32601, message: "Unsupported client method: " + method } });
+				}
+				continue;
+			}
+			if (isPlainObject(message) && typeof message.id === "number") {
+				const waiter = pending.get(message.id);
 				if (waiter) {
-					pending.delete(message.request_seq);
-					waiter.resolve(message);
+					pending.delete(message.id);
+					if (message.error) waiter.reject(new Error(JSON.stringify(message.error)));
+					else waiter.resolve(message);
 				}
 			}
 		}
@@ -352,7 +369,7 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 
 	/**
 	 * @param {string} command
-	 * @param {Record<string, unknown>} args
+	 * @param {Record<string, unknown>} [args]
 	 * @returns {Promise<Record<string, unknown>>}
 	 */
 	function sendRequest(command, args) {
@@ -364,7 +381,7 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
 				pending.delete(requestSeq);
-				reject(new Error(`tsserver timed out waiting for "${command}" (stderr: ${stderr.trim()})`));
+				reject(new Error(`LSP timed out waiting for "${command}" (stderr: ${stderr.trim()})`));
 			}, 20_000);
 			pending.set(requestSeq, {
 				resolve: (message) => {
@@ -376,37 +393,55 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 					reject(error);
 				},
 			});
-			child.stdin.write(`${JSON.stringify({ seq: requestSeq, type: "request", command, arguments: args })}\n`);
+			send(command, args, requestSeq);
 		});
 	}
 
+	/** @param {string} method
+	 * @param {Record<string, unknown>} [params]
+	 * @param {number} [id]
+	 */
+	function send(method, params, id) {
+		writeMessage({ id, method, params });
+	}
+	/** @param {Record<string,unknown>} message */
+	function writeMessage(message) {
+		const body = JSON.stringify({ jsonrpc: "2.0", ...message });
+		child.stdin.write("Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body);
+	}
 	try {
-		await sendRequest("open", { file: consumerFile });
-
+		const uri = pathToFileURL(consumerFile).href;
+		await sendRequest("initialize", {
+			processId: process.pid,
+			rootUri: pathToFileURL(consumerDir).href,
+			capabilities: {},
+		});
+		send("initialized", {});
+		send("textDocument/didOpen", {
+			textDocument: { uri, languageId: "typescript", version: 1, text: readFileSync(consumerFile, "utf8") },
+		});
 		for (const check of checks) {
-			const response = await sendRequest("definitionAndBoundSpan", {
-				file: consumerFile,
-				line: check.line,
-				offset: check.offset,
+			const { result } = await sendRequest("textDocument/definition", {
+				textDocument: { uri },
+				position: { line: check.line - 1, character: check.offset - 1 },
 			});
-			if (
-				response.success !== true ||
-				!isPlainObject(response.body) ||
-				!Array.isArray(response.body.definitions)
-			) {
-				throw new Error(`tsserver returned no definitions for ${check.label}`);
-			}
-
+			const definitions = (Array.isArray(result) ? result : [result]).flatMap((entry) => {
+				if (
+					!isPlainObject(entry) ||
+					typeof entry.uri !== "string" ||
+					!isPlainObject(entry.range) ||
+					!isPlainObject(entry.range.start) ||
+					typeof entry.range.start.line !== "number"
+				)
+					return [];
+				return [{ file: fileURLToPath(entry.uri), line: entry.range.start.line + 1 }];
+			});
 			const expectedAbs = path.resolve(check.expectedFile);
-			const matched = response.body.definitions.some((entry) => {
-				if (!isPlainObject(entry) || typeof entry.file !== "string" || !isPlainObject(entry.start)) {
-					return false;
-				}
-				if (typeof entry.start.line !== "number") return false;
+			const matched = definitions.some((entry) => {
 				if (!sameResolvedPath(entry.file, expectedAbs)) return false;
 				try {
 					const targetLines = readFileSync(entry.file, "utf8").split(/\r?\n/);
-					const lineText = targetLines[entry.start.line - 1] ?? "";
+					const lineText = targetLines[entry.line - 1] ?? "";
 					return lineText.includes(check.expectedLineIncludes);
 				} catch {
 					return false;
@@ -414,17 +449,14 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 			});
 
 			if (!matched) {
-				const actualSummary = response.body.definitions
+				const actualSummary = definitions
 					.map((entry) => {
-						if (!isPlainObject(entry) || typeof entry.file !== "string" || !isPlainObject(entry.start)) {
-							return String(entry);
-						}
-						const lineNum = typeof entry.start.line === "number" ? entry.start.line : 0;
+						const lineNum = entry.line;
 						let targetLine = "<unreadable>";
 						try {
 							targetLine = (readFileSync(entry.file, "utf8").split(/\r?\n/)[lineNum - 1] ?? "").trim();
 						} catch {
-							// Keep fallback label when tsserver points to a missing path.
+							// Keep fallback label when LSP points to a missing path.
 						}
 						return `${path.relative(consumerDir, entry.file).replaceAll("\\", "/")}:${lineNum} -> ${targetLine}`;
 					})
@@ -434,6 +466,7 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 				);
 			}
 		}
+		await sendRequest("shutdown");
 	} finally {
 		shuttingDown = true;
 		if (!closedFlag && child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
@@ -445,10 +478,10 @@ export async function verifyTsServerDefinitions({ consumerDir, consumerFile, tss
 				child.once("close", () => resolve(undefined));
 			});
 			try {
-				child.stdin.write(`${JSON.stringify({ seq: ++seq, type: "request", command: "exit" })}\n`);
+				send("exit");
 				child.stdin.end();
 			} catch {
-				// Ignore write errors if tsserver already exited.
+				// Ignore write errors if LSP already exited.
 			}
 			const killTimer = setTimeout(() => child.kill("SIGKILL"), 2000);
 			await closed;
