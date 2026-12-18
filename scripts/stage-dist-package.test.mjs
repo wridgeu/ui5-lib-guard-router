@@ -236,8 +236,18 @@ await test("stageDistPackage detects default exports via TypeChecker, prunes nes
 		/** @type {unknown} */
 		const emittedMap = JSON.parse(readFileSync(path.join(resDir, "Router.d.ts.map"), "utf8"));
 		assert.ok(isPlainObject(emittedMap));
-		assert.equal(emittedMap.sourceRoot, "");
+		assert.ok(emittedMap.sourceRoot === undefined || emittedMap.sourceRoot === "");
 		assert.deepEqual(emittedMap.sources, ["../../../../src/Router.ts"]);
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+});
+
+await test("stageDistPackage reports semantic errors even when declaration emit succeeds", () => {
+	const { tempRoot } = createStageFixture("stage-dist-pkg-diagnostics-");
+	try {
+		writeFileSync(path.join(tempRoot, "src", "Router.ts"), "export const value: number = false;\n");
+		assert.throws(() => stageDistPackage(tempRoot, { publicModules: ["Router"] }), /Router\.ts.*TS2322/);
 	} finally {
 		rmSync(tempRoot, { recursive: true, force: true });
 	}

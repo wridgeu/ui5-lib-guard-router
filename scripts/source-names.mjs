@@ -1,4 +1,5 @@
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 
 export const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
 
@@ -10,16 +11,17 @@ export const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
  * @returns {string[]}
  */
 export function sourceNames(source) {
-	const file = ts.createSourceFile("source.ts", source, ts.ScriptTarget.Latest);
+	using api = new API();
+	using parsed = api.createSourceFile("source.ts", source);
 	/** @type {string[]} */
 	const names = [];
 	/** @param {ts.Node} node */
 	const visit = (node) => {
 		if (ts.isJSDoc(node)) return;
-		const children = node.getChildren(file);
-		if (children.length === 0) names.push(...(node.getText(file).match(IDENTIFIER) ?? []));
+		const children = ts.getChildren(node);
+		if (children.length === 0) names.push(...(node.getText().match(IDENTIFIER) ?? []));
 		for (const child of children) visit(child);
 	};
-	visit(file);
+	visit(parsed.sourceFile);
 	return names;
 }
